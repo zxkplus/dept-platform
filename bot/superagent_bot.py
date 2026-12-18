@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Mattermost Super-agent backed by the local dept-kb knowledge base.
+
+The bot:
+- connects to Mattermost as a bot account over the v4 WebSocket,
+- listens for posts that mention the bot,
+- retrieves relevant Markdown articles from dept-kb,
+- answers through an OpenAI-compatible LLM when configured, otherwise
+  falls back to an extractive answer,
+- appends source links and replies in the post's thread.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import sys
+import time
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+import requests
+import websocket
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LOG = logging.getLogger("dept-super-agent")
+
+
+def load_env_file(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] in "'\"" and value[-1] == value[0]:
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+def load_env_files() -> None:
+    for path in (
+        ROOT / ".env",
+        ROOT / ".bot.env",
+        ROOT / ".llm.env",
+        ROOT / "bot" / ".env",
+        ROOT / "bot" / ".bot.env",
+        ROOT / "bot" / ".llm.env",
+    ):
+        load_env_file(path)
+
+
+@dataclass
+class Document:
+    path: str
+    title: str
+    text: str
+    tokens: list[str]
+
+
+def tokenize(text: str) -> list[str]:
+    """Small mixed Chinese/English tokenizer: words + CJK bigrams."""
+    text = text.lower()
+    tokens: list[str] = []
+    for match in re.finditer(r"[a-z0-9_]+|[\u4e00-\u9fff]+", text):
+        word = match.group(0)
+        if re.fullmatch(r"[\u4e00-\u9fff]+", word):
+            if len(word) == 1:
+                tokens.append(word)
+            else:
+                tokens.extend(word[i : i + 2] for i in range(len(word) - 1))
+        elif len(word) >= 2:
+            tokens.append(word)
+    return tokens
+
+
+def load_documents(kb_root: Path) -> list[Document]:
+    paths: list[Path] = []
+    wiki = kb_root / "wiki"
+    if wiki.exists():
+        paths.extend(wiki.rglob("*.md"))
+    spaces = kb_root / "spaces"
+    if spaces.exists():
+        for space_wiki in spaces.glob("*/wiki"):
+            paths.extend(space_wiki.rglob("*.md"))
+        paths.extend(spaces.glob("*/README.md"))
+    paths.extend([kb_root / "README.md"])
+
+    documents: list[Document] = []
+    seen: set[Path] = set()
+    for path in paths:
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        if path.name in {"index.md", "log.md", "治理日志.md"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        title_match = re.search(r"(?m)^#\s+(.+)$", text)
+        title = title_match.group(1).strip() if title_match else path.stem
+        documents.append(
+            Document(
+                path=path.relative_to(kb_root).as_posix(),
+                title=title,
+                text=text,
+                tokens=tokenize(title + "\n" + text),
+            )
+        )
+    return documents
+
+
+def rank_documents(
+    documents: list[Document], query: str, limit: int = 4
+) -> list[tuple[float, Document]]:
+    query_tokens = tokenize(query)
+    if not query_tokens or not documents:
+        return []
+
+    n = len(documents)
+    df: Counter[str] = Counter()
+    for doc in documents:
+        df.update(set(doc.tokens))
+    avg_len = sum(len(doc.tokens) for doc in documents) / max(n, 1)
+
+    scored: list[tuple[float, Document]] = []
+    for doc in documents:
+        tf = Counter(doc.tokens)
+        score = 0.0
+        for token in query_tokens:
+            if token not in tf:
+                continue
+            idf = math.log(1 + (n - df[token] + 0.5) / (df[token] + 0.5))
+            denom = tf[token] + 1.2 * (1 - 0.75 + 0.75 * len(doc.tokens) / max(avg_len, 1))
+            score += idf * tf[token] * 2.2 / denom
+        if any(len(t) >= 2 and t in doc.title.lower() for t in query_tokens):
+            score *= 1.15
+        if score > 0:
+            scored.append((score, doc))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored[:limit]
+
+
+def plain_text(text: str) -> str:
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"[`>*#_\-|]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def snippet(text: str, query: str, max_len: int = 420) -> str:
+    clean = plain_text(text)
+    terms = [t for t in tokenize(query) if len(t) >= 2]
+    lower = clean.lower()
+    index = -1
+    for term in terms:
+        index = lower.find(term)
+        if index >= 0:
+            break
+    start = 0 if index < 0 else max(0, index - 100)
+    result = clean[start : start + max_len]
+    if start > 0:
+        result = "…" + result
+    if start + max_len < len(clean):
+        result += "…"
+    return result
+
+
+def kb_url(kb_root: Path, relative_path: str) -> str:
+    base = os.getenv("KB_WEB_BASE_URL", "").strip()
+    if not base:
+        return relative_path
+    return base.rstrip("/") + "/" + quote(relative_path, safe="/")
+
+
+def source_line(kb_root: Path, index: int, doc: Document) -> str:
+    return f"- [{index}] [{doc.title}]({kb_url(kb_root, doc.path)}) — `{doc.path}`"
+
+
+def no_match_answer(kb_root: Path) -> str:
+    index_path = "wiki/index.md"
+    source = kb_url(kb_root, index_path)
+    return (
+        "我在部门知识库 `dept-kb` 中没有找到与这个问题相关的条目。"
+        "当前试点库还在建设阶段，业务资料尚未大量入库。\n\n"
+        f"来源：[当前索引]({source})\n\n"
+        "建议：把相关资料发到群里，或补充到 `dept-kb` 后再问。"
+    )
+
+
+def fallback_answer(kb_root: Path, query: str, hits: list[tuple[float, Document]]) -> str:
+    lines = ["我在 `dept-kb` 中找到以下相关条目：", ""]
+    for i, (_, doc) in enumerate(hits, 1):
+        lines.append(f"{i}. **{doc.title}** — {snippet(doc.text, query)}")
+    lines.append("")
+    lines.append("**来源**")
+    for i, (_, doc) in enumerate(hits, 1):
+        lines.append(source_line(kb_root, i, doc))
+    return "\n".join(lines)
+
+
+def llm_answer(query: str, hits: list[tuple[float, Document]]) -> str | None:
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    base_url = os.getenv("LLM_BASE_URL", "").strip()
+    model = os.getenv("LLM_MODEL", "").strip()
+    if not api_key or not base_url or not model:
+        return None
+
+    source_blocks = []
+    for i, (score, doc) in enumerate(hits, 1):
+        source_blocks.append(
+            f"[{i}] {doc.title}\n路径: {doc.path}\n{plain_text(doc.text)[:6000]}"
+        )
+
+    system = (
+        "你是工业事业部的 Super-agent，负责基于部门知识库 dept-kb 回答问题。"
+        "只能使用用户消息中提供的编号资料；不要编造资料里没有的数字、接口、责任人、日期或结论。"
+        "回答要简洁、中文，先给结论，再给依据或下一步。引用资料时用 [1]、[2] 这样的编号。"
+        "如果资料不足以回答，明确说明缺少什么信息，不要猜测。"
+        "不要输出“根据资料”之类的空话；不要假装看过未提供的文件。"
+        "机器人账号名是 @super-agent；提到它时必须写成 @super-agent，不要加空格或改写。"
+    )
+    user = f"问题：{query}\n\n资料：\n\n" + "\n\n".join(source_blocks)
+    try:
+        response = requests.post(
+            base_url.rstrip("/") + "/chat/completions",
+            headers={"Authorization": "Bearer " + api_key},
+            json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "temperature": 0.2,
+                "max_tokens": 800,
+            },
+            timeout=80,
+        )
+        if response.status_code != 200:
+            LOG.warning("LLM returned %s: %s", response.status_code, response.text[:300])
+            return None
+        content = response.json()["choices"][0]["message"]["content"].strip()
+        return content or None
+    except Exception as exc:  # noqa: BLE001 - network/API errors must not kill the bot
+        LOG.warning("LLM request failed: %s", exc)
+        return None
+
+
+def answer_question(query: str, kb_root: Path) -> str:
+    documents = load_documents(kb_root)
+    hits = rank_documents(documents, query)
+    if not hits:
+        return no_match_answer(kb_root)
+
+    answer = llm_answer(query, hits) or fallback_answer(kb_root, query, hits)
+    sources = ["", "**来源**"]
+    for i, (_, doc) in enumerate(hits, 1):
+        sources.append(source_line(kb_root, i, doc))
+    sources.append("")
+    sources.append("> Super-agent 依据 dept-kb 生成；关键结论请找 Owner 确认。")
+    return answer + "\n".join(sources)
+
+
+class MattermostBot:
+    def __init__(self) -> None:
+        self.url = os.getenv("MATTERMOST_URL", "http://127.0.0.1:8065").rstrip("/")
+        self.token = os.getenv("MATTERMOST_BOT_TOKEN", "").strip()
+        self.username = os.getenv("MATTERMOST_BOT_USERNAME", "super-agent").strip()
+        self.kb_root = Path(
+            os.getenv("DEPT_KB_DIR", str(Path.home() / "workspace" / "dept-kb"))
+        ).expanduser()
+        self.allowed_channels = {
+            item.strip()
+            for item in os.getenv("MATTERMOST_CHANNEL_ID", "").split(",")
+            if item.strip()
+        }
+        self.headers = {"Authorization": "Bearer " + self.token}
+        self.user_id = ""
+        self.seen_posts: set[str] = set()
+
+        if not self.token:
+            raise RuntimeError("MATTERMOST_BOT_TOKEN is not set")
+        if not self.kb_root.exists():
+            raise RuntimeError(f"dept-kb not found: {self.kb_root}")
+
+    def _api(self, method: str, path: str, **kwargs):
+        response = requests.request(
+            method, self.url + path, headers=self.headers, timeout=30, **kwargs
+        )
+        response.raise_for_status()
+        return response.json() if response.content else None
+
+    def connect_identity(self) -> None:
+        me = self._api("GET", "/api/v4/users/me")
+        self.user_id = me["id"]
+        self.username = me.get("username", self.username)
+        LOG.info("bot identity: @%s (%s)", self.username, self.user_id)
+
+    def is_allowed(self, post: dict) -> bool:
+        if self.allowed_channels and post.get("channel_id") not in self.allowed_channels:
+            return False
+        if post.get("user_id") == self.user_id:
+            return False
+        props = post.get("props") or {}
+        if str(props.get("from_bot", "")).lower() == "true":
+            return False
+        message = post.get("message") or ""
+        return re.search(
+            r"(?<![A-Za-z0-9_-])@" + re.escape(self.username) + r"\b", message, re.I
+        ) is not None
+
+    def handle_post(self, post: dict) -> None:
+        post_id = post.get("id")
+        if not post_id or post_id in self.seen_posts or not self.is_allowed(post):
+            return
+        self.seen_posts.add(post_id)
+        if len(self.seen_posts) > 2000:
+            self.seen_posts.clear()
+
+        message = post.get("message") or ""
+        question = re.sub(
+            r"(?<![A-Za-z0-9_-])@" + re.escape(self.username) + r"\b",
+            "",
+            message,
+            flags=re.I,
+        ).strip()
+        if not question:
+            return
+
+        LOG.info("question from %s: %s", post.get("user_id"), question[:200])
+        try:
+            answer = answer_question(question, self.kb_root)
+        except Exception:
+            LOG.exception("failed to answer question")
+            answer = "抱歉，我处理这个问题时出错了。请稍后再试，或把问题发给 Owner。"
+
+        root_id = post.get("root_id") or post_id
+        try:
+            self._api(
+                "POST",
+                "/api/v4/posts",
+                json={
+                    "channel_id": post.get("channel_id"),
+                    "message": answer,
+                    "root_id": root_id,
+                },
+            )
+        except Exception:
+            LOG.exception("failed to send answer")
+
+    def run(self) -> None:
+        self.connect_identity()
+        ws_url = re.sub(r"^http", "ws", self.url, count=1) + "/api/v4/websocket"
+        while True:
+            ws = None
+            try:
+                LOG.info("connecting to %s", ws_url)
+                ws = websocket.create_connection(
+                    ws_url,
+                    header={"Authorization": "Bearer " + self.token},
+                    timeout=90,
+                    suppress_origin=True,
+                )
+                while True:
+                    try:
+                        raw = ws.recv()
+                    except websocket.WebSocketTimeoutException:
+                        try:
+                            ws.ping()
+                        except Exception:
+                            break
+                        continue
+                    if not raw:
+                        break
+                    try:
+                        event = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get("event") != "posted":
+                        continue
+                    data = event.get("data") or {}
+                    try:
+                        post = json.loads(data.get("post") or "{}")
+                    except json.JSONDecodeError:
+                        continue
+                    self.handle_post(post)
+            except Exception:
+                LOG.exception("websocket error; reconnecting")
+                time.sleep(5)
+            finally:
+                if ws is not None:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    load_env_files()
+    if len(sys.argv) >= 3 and sys.argv[1] == "--query":
+        kb_root = Path(
+            os.getenv("DEPT_KB_DIR", str(Path.home() / "workspace" / "dept-kb"))
+        ).expanduser()
+        print(answer_question(" ".join(sys.argv[2:]), kb_root))
+        return
+    MattermostBot().run()
+
+
+if __name__ == "__main__":
+    main()

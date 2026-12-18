@@ -2,7 +2,7 @@
 
 当前阶段用 Mattermost Team Edition 快速验证中心协作：
 群聊、线程回复、文件/图片上传、搜索、@ 成员和通知由 Mattermost 提供。
-后续的 Super-agent、部门知识库和设备端诊断作为独立服务接入。
+Super-agent bot 已在 `bot/` 中实现；部门知识库和设备端诊断作为独立组件接入。
 
 ## 当前验证实例
 
@@ -27,6 +27,19 @@
 
 ## 下一步
 
-1. 接入 Super-agent bot，基于独立知识库做带引用的回答
-2. 把聊天和附件收进知识库的 `raw/`，经 Owner 确认后编译到 `wiki/`
-3. 增加设备端 Adapter：设备只读日志/图片/配置，连接中心服务
+1. 把聊天和附件收进知识库的 `raw/`，经 Owner 确认后编译到 `wiki/`
+2. 增加设备端 Adapter：设备只读日志/图片/配置，连接中心服务
+3. 增加审批、任务卡和运行监控
+
+## Super-agent bot
+
+`bot/superagent_bot.py` 以 Mattermost bot 身份连接平台，监听 `@super-agent`
+提及，检索独立知识库 `dept-kb`，并通过 OpenAI-compatible LLM 生成带来源的回答
+（未配置 LLM 时退化为摘录式回答）。回复发在提问所在线程。
+
+```bash
+python3 bot/superagent_bot.py
+```
+
+配置项与本地测试方法见 [bot/README.md](bot/README.md)。Bot token、LLM key
+等敏感值只放在被 Git 忽略的本地 env 文件中，不进入本仓库。

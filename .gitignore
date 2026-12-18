@@ -10,3 +10,8 @@ logs/
 __pycache__/
 .venv/
 node_modules/
+.bot.env
+.llm.env
+bot/.env
+bot/.bot.env
+bot/.llm.env
