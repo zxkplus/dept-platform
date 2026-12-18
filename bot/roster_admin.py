@@ -26,6 +26,7 @@ from identity import (
     load_directory,
     resolve_tag,
 )
+from isolation import IsolationError, ensure_department_kb
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -425,8 +426,9 @@ def main(argv: list[str] | None = None) -> int:
     load_env_files()
     args = build_parser().parse_args(argv)
     try:
+        ensure_department_kb(kb_root())
         return int(args.func(args) or 0)
-    except RosterAdminError as exc:
+    except (RosterAdminError, IsolationError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
 

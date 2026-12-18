@@ -36,6 +36,7 @@ from identity import (
     load_directory,
     suggest_peers,
 )
+from isolation import IsolationError, ensure_department_kb, is_inside_root
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,10 +106,14 @@ def load_documents(kb_root: Path) -> list[Document]:
         paths.extend(spaces.glob("*/README.md"))
     paths.extend([kb_root / "README.md"])
 
+    safe_root = kb_root.resolve(strict=False)
     documents: list[Document] = []
     seen: set[Path] = set()
     for path in paths:
         if path in seen or not path.is_file():
+            continue
+        if not is_inside_root(path, safe_root):
+            LOG.warning("skipping document outside department KB root: %s", path)
             continue
         seen.add(path)
         if path.name in {"index.md", "log.md", "治理日志.md"}:
@@ -288,6 +293,7 @@ def answer_question(
     user_id: str | None = None,
     directory: IdentityDirectory | None = None,
 ) -> str:
+    ensure_department_kb(kb_root)
     if directory is None:
         directory = load_directory(kb_root)
     identity_context = identity_context_for(directory, user_id)
@@ -332,8 +338,10 @@ class MattermostBot:
 
         if not self.token:
             raise RuntimeError("MATTERMOST_BOT_TOKEN is not set")
-        if not self.kb_root.exists():
-            raise RuntimeError(f"dept-kb not found: {self.kb_root}")
+        try:
+            ensure_department_kb(self.kb_root)
+        except IsolationError as exc:
+            raise RuntimeError(str(exc)) from exc
 
     def _api(self, method: str, path: str, **kwargs):
         response = requests.request(
@@ -470,6 +478,10 @@ def main() -> None:
         kb_root = Path(
             os.getenv("DEPT_KB_DIR", str(Path.home() / "workspace" / "dept-kb"))
         ).expanduser()
+        try:
+            kb_root = ensure_department_kb(kb_root)
+        except IsolationError as exc:
+            raise SystemExit(f"部门知识库校验失败：{exc}")
         directory = load_directory(kb_root)
         user_id = None
         if as_username:

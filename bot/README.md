@@ -72,3 +72,43 @@ Run unit tests (stdlib only; network dependencies are not needed):
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## Isolation from the personal knowledge base
+
+`DEPT_KB_DIR` must point to a real department KB root containing
+`.dept-kb-root.json`:
+
+```json
+{"schema_version": 1, "kind": "department-kb", "name": "工业事业部部门知识库"}
+```
+
+- `isolation.ensure_department_kb()` is called by `superagent_bot.py` on
+  startup and before answering, and by `roster_admin.py` and `dept_lint.py`.
+- The personal KB (`~/workspace/kb`, overridable in tests with
+  `PERSONAL_KB_DIR`) is rejected even if it happens to contain a marker. There
+  is no fallback to the personal library or to any other directory.
+- Documents whose resolved path escapes the department root (for example a
+  symlink placed under `wiki/`) are skipped and logged. Roster/tags and lint
+  data follow the same root.
+- The bot is still read-only: it never writes either knowledge base. Personal
+  DSH sessions, personal skills, personal scheduled tasks, and personal git
+  remotes are not used by this service.
+
+This is intentionally stricter than just using different env vars: a missing
+or incorrect marker fails loudly instead of silently indexing the wrong wiki.
+
+## Department lint (read-only)
+
+`tools/dept_lint.py` belongs to the department KB only. It validates the root
+marker, symlink escapes, references to `workspace/kb`, raw immutability via
+`git diff HEAD -- raw`, article metadata, Raw links, and top-level/space index
+coverage. It reports warnings for unreferenced raw files. It never edits files.
+
+```bash
+python3 tools/dept_lint.py                 # DEPT_KB_DIR or ~/workspace/dept-kb
+python3 tools/dept_lint.py --kb-dir /path/to/dept-kb --json
+```
+
+Exit code is 1 when there is at least one error. The department workflow
+(raw → drafts → Owner/editor review → wiki → index/log → lint) is documented
+in the private `dept-kb/AGENTS.md`.

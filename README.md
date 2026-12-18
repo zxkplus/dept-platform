@@ -48,3 +48,25 @@ python3 bot/superagent_bot.py
 
 配置项与本地测试方法见 [bot/README.md](bot/README.md)。Bot token、LLM key
 等敏感值只放在被 Git 忽略的本地 env 文件中，不进入本仓库。
+
+### 与个人知识库隔离
+
+部门 bot 只允许读取带 `.dept-kb-root.json` 标记的部门知识库根；若
+`DEPT_KB_DIR` 指向个人库 `~/workspace/kb`、缺少/损坏标记，或文档通过符号链接
+逃出部门根，会被 `bot/isolation.py` 拒绝或跳过，**不会回退到个人库**。个人库
+仍是私有 GitHub 仓，部门库只推内网 GitLab；两边的 raw/wiki、DSH 会话、技能、
+凭据和定时任务都不共用。详见 [bot/README.md](bot/README.md)。
+
+### 部门知识库巡检
+
+`tools/dept_lint.py` 只对部门库运行（只读），检查根标记、符号链接逃逸、个人库
+路径引用、`raw/` 只增不改、文章元数据、Raw 链接与 index 一致性：
+
+```bash
+python3 tools/dept_lint.py
+python3 tools/dept_lint.py --kb-dir ~/workspace/dept-kb --json
+```
+
+部门版流程（收料 → 分诊 → `drafts/` 起草 → Owner/editor 审核 → `wiki/` +
+index/log → lint）见部门库 `AGENTS.md`，该库的 `drafts/` 不进索引、不被 bot
+检索。本轮仍不自动写入任何知识库。

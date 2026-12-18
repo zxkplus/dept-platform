@@ -111,6 +111,10 @@ class FixtureMixin:
         kb = Path(tmp.name)
         (kb / "people").mkdir(parents=True)
         (kb / "wiki").mkdir()
+        (kb / ".dept-kb-root.json").write_text(
+            json.dumps({"schema_version": 1, "kind": "department-kb", "name": "test"}),
+            encoding="utf-8",
+        )
         (kb / "README.md").write_text("# test kb\n", encoding="utf-8")
         (kb / "wiki" / "sample.md").write_text("# Sample\n\n正文", encoding="utf-8")
         (kb / "people" / "tags.json").write_text(
