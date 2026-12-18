@@ -37,6 +37,11 @@ Super-agent bot 已在 `bot/` 中实现；部门知识库和设备端诊断作�
 提及，检索独立知识库 `dept-kb`，并通过 OpenAI-compatible LLM 生成带来源的回答
 （未配置 LLM 时退化为摘录式回答）。回复发在提问所在线程。
 
+bot 还会读取私有 `dept-kb/people/` 中登记的职业标签，按提问者方向调整回答重点，
+并从名册中推荐可咨询的同事。**职业标签只用于个性化推荐，不是权限**；权限角色
+（知识库 `owner` / `editor` / `member`）与 Mattermost 原生管理员角色分开设计。
+名册属于内网私有数据，不进入本仓库。
+
 ```bash
 python3 bot/superagent_bot.py
 ```

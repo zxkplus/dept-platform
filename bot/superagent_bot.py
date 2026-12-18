@@ -7,6 +7,7 @@ The bot:
 - retrieves relevant Markdown articles from dept-kb,
 - answers through an OpenAI-compatible LLM when configured, otherwise
   falls back to an extractive answer,
+- personalizes answer focus with the asker's registered occupational tags,
 - appends source links and replies in the post's thread.
 """
 
@@ -26,6 +27,15 @@ from urllib.parse import quote
 
 import requests
 import websocket
+
+from identity import (
+    IdentityContext,
+    IdentityDirectory,
+    format_peer_block,
+    identity_context_for,
+    load_directory,
+    suggest_peers,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,8 +208,15 @@ def no_match_answer(kb_root: Path) -> str:
     )
 
 
-def fallback_answer(kb_root: Path, query: str, hits: list[tuple[float, Document]]) -> str:
+def fallback_answer(
+    kb_root: Path,
+    query: str,
+    hits: list[tuple[float, Document]],
+    identity_context: IdentityContext | None = None,
+) -> str:
     lines = ["我在 `dept-kb` 中找到以下相关条目：", ""]
+    if identity_context is not None and identity_context.fallback_note:
+        lines.extend([f"> {identity_context.fallback_note}", ""])
     for i, (_, doc) in enumerate(hits, 1):
         lines.append(f"{i}. **{doc.title}** — {snippet(doc.text, query)}")
     lines.append("")
@@ -209,7 +226,11 @@ def fallback_answer(kb_root: Path, query: str, hits: list[tuple[float, Document]
     return "\n".join(lines)
 
 
-def llm_answer(query: str, hits: list[tuple[float, Document]]) -> str | None:
+def llm_answer(
+    query: str,
+    hits: list[tuple[float, Document]],
+    identity_context: IdentityContext | None = None,
+) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     base_url = os.getenv("LLM_BASE_URL", "").strip()
     model = os.getenv("LLM_MODEL", "").strip()
@@ -229,8 +250,13 @@ def llm_answer(query: str, hits: list[tuple[float, Document]]) -> str | None:
         "如果资料不足以回答，明确说明缺少什么信息，不要猜测。"
         "不要输出“根据资料”之类的空话；不要假装看过未提供的文件。"
         "机器人账号名是 @super-agent；提到它时必须写成 @super-agent，不要加空格或改写。"
+        "如果消息里带有【提问者职业标签】，只把它当作表达重点和下一步建议的提示，"
+        "不要当作事实来源，也不要因此省略来源、不确定性或降低证据标准。"
     )
-    user = f"问题：{query}\n\n资料：\n\n" + "\n\n".join(source_blocks)
+    user = ""
+    if identity_context is not None:
+        user += identity_context.prompt + "\n\n"
+    user += f"问题：{query}\n\n资料：\n\n" + "\n\n".join(source_blocks)
     try:
         response = requests.post(
             base_url.rstrip("/") + "/chat/completions",
@@ -256,19 +282,35 @@ def llm_answer(query: str, hits: list[tuple[float, Document]]) -> str | None:
         return None
 
 
-def answer_question(query: str, kb_root: Path) -> str:
+def answer_question(
+    query: str,
+    kb_root: Path,
+    user_id: str | None = None,
+    directory: IdentityDirectory | None = None,
+) -> str:
+    if directory is None:
+        directory = load_directory(kb_root)
+    identity_context = identity_context_for(directory, user_id)
+    peer_block = format_peer_block(suggest_peers(directory, user_id, query))
+
     documents = load_documents(kb_root)
     hits = rank_documents(documents, query)
     if not hits:
-        return no_match_answer(kb_root)
+        answer = no_match_answer(kb_root)
+        return answer + ("\n\n" + peer_block if peer_block else "")
 
-    answer = llm_answer(query, hits) or fallback_answer(kb_root, query, hits)
+    answer = llm_answer(query, hits, identity_context) or fallback_answer(
+        kb_root, query, hits, identity_context
+    )
     sources = ["", "**来源**"]
     for i, (_, doc) in enumerate(hits, 1):
         sources.append(source_line(kb_root, i, doc))
     sources.append("")
     sources.append("> Super-agent 依据 dept-kb 生成；关键结论请找 Owner 确认。")
-    return answer + "\n".join(sources)
+    result = answer + "\n".join(sources)
+    if peer_block:
+        result += "\n\n" + peer_block
+    return result
 
 
 class MattermostBot:
@@ -339,7 +381,12 @@ class MattermostBot:
 
         LOG.info("question from %s: %s", post.get("user_id"), question[:200])
         try:
-            answer = answer_question(question, self.kb_root)
+            answer = answer_question(
+                question,
+                self.kb_root,
+                user_id=post.get("user_id"),
+                directory=load_directory(self.kb_root),
+            )
         except Exception:
             LOG.exception("failed to answer question")
             answer = "抱歉，我处理这个问题时出错了。请稍后再试，或把问题发给 Owner。"
@@ -412,10 +459,29 @@ def main() -> None:
     )
     load_env_files()
     if len(sys.argv) >= 3 and sys.argv[1] == "--query":
+        query_args = sys.argv[2:]
+        as_username = None
+        if "--as" in query_args:
+            index = query_args.index("--as")
+            if index + 1 >= len(query_args):
+                raise SystemExit("--as requires a Mattermost username")
+            as_username = query_args[index + 1]
+            query_args = query_args[:index] + query_args[index + 2 :]
         kb_root = Path(
             os.getenv("DEPT_KB_DIR", str(Path.home() / "workspace" / "dept-kb"))
         ).expanduser()
-        print(answer_question(" ".join(sys.argv[2:]), kb_root))
+        directory = load_directory(kb_root)
+        user_id = None
+        if as_username:
+            person = directory.by_username(as_username)
+            if person is None:
+                raise SystemExit(f"no roster entry for username: {as_username}")
+            user_id = person.user_id
+        print(
+            answer_question(
+                " ".join(query_args), kb_root, user_id=user_id, directory=directory
+            )
+        )
         return
     MattermostBot().run()
 
