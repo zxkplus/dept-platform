@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: docker.m.daocloud.io/library/postgres:16-alpine
+    container_name: dept-mm-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${MM_DB_USER}
+      POSTGRES_PASSWORD: ${MM_DB_PASSWORD}
+      POSTGRES_DB: ${MM_DB_NAME}
+    volumes:
+      - dept-mm-pgdata:/var/lib/postgresql/data
+    networks:
+      - dept-mm-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mattermost:
+    image: docker.m.daocloud.io/mattermost/mattermost-team-edition:latest
+    container_name: dept-mm
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: "postgres://${MM_DB_USER}:${MM_DB_PASSWORD}@dept-mm-pg:5432/${MM_DB_NAME}?sslmode=disable&connect_timeout=10"
+      MM_SERVICESETTINGS_SITEURL: "${MATTERMOST_URL}"
+      MM_SERVICESETTINGS_LISTENADDRESS: ":8065"
+      MM_SERVICESETTINGS_ENABLELOCALMODE: "true"
+      MM_SERVICESETTINGS_ENABLEBOTACCOUNTCREATION: "true"
+      MM_TEAMSETTINGS_SITENAME: "${MM_SITE_NAME:-协作平台}"
+      MM_FILESETTINGS_MAXFILESIZE: "102400"
+    ports:
+      - "8065:8065"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - dept-mm-data:/mattermost/data
+      - dept-mm-config:/mattermost/config
+      - dept-mm-logs:/mattermost/logs
+    networks:
+      - dept-mm-net
+
+networks:
+  dept-mm-net:
+    name: dept-mm-net
+
+volumes:
+  dept-mm-pgdata:
+    name: dept-mm-pgdata
+  dept-mm-data:
+    name: dept-mm-data
+  dept-mm-config:
+    name: dept-mm-config
+  dept-mm-logs:
+    name: dept-mm-logs
