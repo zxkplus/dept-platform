@@ -47,6 +47,12 @@ def reasoning_event(text: str) -> dict:
 
 
 class StreamingTests(unittest.TestCase):
+    def test_plain_text_keeps_negative_numbers_and_dates(self):
+        text = "# 转台\n\n- 位置范围 `[-180, 180]`，记录日期 2026-12-18。"
+        cleaned = superagent_bot.plain_text(text)
+        self.assertIn("[-180, 180]", cleaned)
+        self.assertIn("2026-12-18", cleaned)
+
     def test_stream_ignores_reasoning_content_and_emits_only_answer_text(self):
         events = [
             {"choices": [{"delta": {"role": "assistant"}}]},

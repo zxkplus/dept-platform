@@ -173,7 +173,8 @@ def rank_documents(
 def plain_text(text: str) -> str:
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"[`>*#_\-|]", " ", text)
+    # Keep hyphens: negative numbers ([-180, 180]) and ISO dates depend on them.
+    text = re.sub(r"[`>*#_|]", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
