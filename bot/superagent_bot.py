@@ -450,7 +450,7 @@ def _stream_chat_round(
 def _has_dsml_markup(text: str) -> bool:
     """Catch raw tool-call markup that should never be shown to users."""
 
-    return bool(re.search(r"<\s*/?\s*\|\s*DSML", text or "", flags=re.IGNORECASE))
+    return bool(re.search(r"<\s*/?\s*[|｜]\s*DSML", text or "", flags=re.IGNORECASE))
 
 
 def llm_answer(

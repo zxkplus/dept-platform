@@ -231,6 +231,10 @@ class CodeToolLoopTests(unittest.TestCase):
         self.assertIn("不要再输出任何工具调用标记", posted[1]["messages"][-1]["content"])
         self.assertFalse(any("DSML" in text for text in streamed))
 
+    def test_fullwidth_pipe_dsml_markup_is_also_detected(self):
+        self.assertTrue(superagent_bot._has_dsml_markup("<｜DSML｜ calls>\n<｜DSML｜ invoke>"))
+        self.assertFalse(superagent_bot._has_dsml_markup("正常的中文回答，mention DSML 这个词不算标记"))
+
 
 if __name__ == "__main__":
     unittest.main()
