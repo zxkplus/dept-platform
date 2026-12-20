@@ -148,8 +148,6 @@ class CodeAccess:
                 "-I",
                 "-F",
                 "-i",
-                "-m",
-                "3",
                 "-e",
                 query,
                 "--",
