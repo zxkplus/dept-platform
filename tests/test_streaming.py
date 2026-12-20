@@ -167,6 +167,7 @@ class StreamingTests(unittest.TestCase):
         patch_calls = [call for call in calls if call[0] == "PUT"]
         self.assertEqual(len(post_calls), 1)
         self.assertEqual(post_calls[0][1], "/api/v4/posts")
+        self.assertIn("super-agent 正在输入", post_calls[0][2]["message"])
         self.assertIn("正在检索部门知识库", post_calls[0][2]["message"])
         self.assertEqual(post_calls[0][2]["channel_id"], "channel-1")
         self.assertEqual(len(typing_calls), 1)
@@ -175,6 +176,7 @@ class StreamingTests(unittest.TestCase):
         self.assertTrue(all(call[1] == "/api/v4/posts/status-1/patch" for call in patch_calls))
         messages = [call[2]["message"] for call in patch_calls]
         self.assertTrue(any("检索到 1 条候选资料" in message and "示例文章" in message for message in messages))
+        self.assertTrue(any("super-agent 正在输入" in message and "正在生成回答" in message for message in messages))
         self.assertTrue(any("正在写" in message for message in messages))
         self.assertEqual(messages[-1], "最终回答")
 

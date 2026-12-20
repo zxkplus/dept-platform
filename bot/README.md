@@ -28,6 +28,12 @@ seconds, so the channel shows “super-agent is typing…”. Root-channel menti
 target the channel; thread mentions include `parent_id` so the indicator is
 scoped to that thread. The indicator is always stopped in a `finally` block.
 
+Mattermost's responsive web client hides its native `.msg-typing` line at
+viewport widths of 768 CSS pixels or less, so the progress message itself
+starts with `⏳ super-agent 正在输入…` and the retrieval stage includes
+`✍️ super-agent 正在输入… 正在生成回答…`. Those are ordinary message text and
+remain visible in narrow windows and mobile views.
+
 Required environment (kept outside Git):
 
 - `MATTERMOST_URL`

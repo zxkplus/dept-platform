@@ -46,7 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("dept-super-agent")
 STREAM_UPDATE_INTERVAL_SECONDS = 0.6
 TYPING_REFRESH_INTERVAL_SECONDS = 2.0
-PROGRESS_SEARCHING_TEXT = "⏳ 已收到问题，正在检索部门知识库 dept-kb…"
+PROGRESS_SEARCHING_TEXT = "⏳ super-agent 正在输入… 正在检索部门知识库 dept-kb…"
 
 
 def load_env_file(path: Path) -> None:
@@ -559,7 +559,9 @@ class MattermostBot:
             if documents:
                 lines = [f"📚 检索到 {len(documents)} 条候选资料："]
                 lines.extend(f"- {doc.title}" for doc in documents)
-                retrieved_prefix = "\n".join(lines) + "\n\n✍️ 正在生成回答…\n\n"
+                retrieved_prefix = (
+                    "\n".join(lines) + "\n\n✍️ super-agent 正在输入… 正在生成回答…\n\n"
+                )
                 edit_progress(retrieved_prefix + "▍", force=True)
             else:
                 retrieved_prefix = ""
