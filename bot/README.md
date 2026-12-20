@@ -5,6 +5,23 @@ searches the local `dept-kb` Markdown knowledge base, and answers mentions with
 source citations. A mention in the channel timeline gets a channel-timeline
 reply; a mention inside an existing thread gets its reply in that thread.
 
+### Visible progress and streaming
+
+For each accepted mention the bot posts one placeholder in the same channel (or
+thread) immediately and edits that same post in place:
+
+1. `⏳ 已收到问题，正在检索部门知识库 dept-kb…`
+2. `📚 检索到 N 条候选资料：` followed by the retrieved article titles
+3. the answer text as it streams from the OpenAI-compatible LLM (`stream: true`)
+4. the final answer with its numbered sources
+
+Only the answer `content` deltas are displayed. The provider's
+`reasoning_content` field is deliberately ignored; this is a visible progress
+and answer stream, not a disclosure of the model's private chain of thought.
+Edits are throttled to at most once per 0.6 seconds and the final answer always
+overwrites the last partial text. If the progress post cannot be updated, the
+final answer is posted as a separate message as a fallback.
+
 Required environment (kept outside Git):
 
 - `MATTERMOST_URL`

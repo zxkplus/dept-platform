@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, Iterator
 from urllib.parse import quote
 
 import requests
@@ -42,6 +43,8 @@ from isolation import IsolationError, ensure_department_kb, is_inside_root
 
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("dept-super-agent")
+STREAM_UPDATE_INTERVAL_SECONDS = 0.6
+PROGRESS_SEARCHING_TEXT = "⏳ 已收到问题，正在检索部门知识库 dept-kb…"
 
 
 def load_env_file(path: Path) -> None:
@@ -236,6 +239,7 @@ def llm_answer(
     query: str,
     hits: list[tuple[float, Document]],
     identity_context: IdentityContext | None = None,
+    on_text: Callable[[str], None] | None = None,
 ) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     base_url = os.getenv("LLM_BASE_URL", "").strip()
@@ -263,19 +267,45 @@ def llm_answer(
     if identity_context is not None:
         user += identity_context.prompt + "\n\n"
     user += f"问题：{query}\n\n资料：\n\n" + "\n\n".join(source_blocks)
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 800,
+    }
     try:
+        if on_text is not None:
+            response = requests.post(
+                base_url.rstrip("/") + "/chat/completions",
+                headers={"Authorization": "Bearer " + api_key},
+                json={**payload, "stream": True},
+                timeout=80,
+                stream=True,
+            )
+            if response.status_code != 200:
+                LOG.warning("LLM stream returned %s: %s", response.status_code, response.text[:300])
+                return None
+            parts: list[str] = []
+            for event in _iter_sse_json(response):
+                for choice in event.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content")
+                    if isinstance(piece, str) and piece:
+                        parts.append(piece)
+                        try:
+                            on_text("".join(parts))
+                        except Exception:  # noqa: BLE001 - UI callback must not kill generation
+                            LOG.exception("streaming on_text callback failed")
+            content = "".join(parts).strip()
+            return content or None
+
         response = requests.post(
             base_url.rstrip("/") + "/chat/completions",
             headers={"Authorization": "Bearer " + api_key},
-            json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "temperature": 0.2,
-                "max_tokens": 800,
-            },
+            json=payload,
             timeout=80,
         )
         if response.status_code != 200:
@@ -288,11 +318,34 @@ def llm_answer(
         return None
 
 
+def _iter_sse_json(response) -> Iterator[dict]:
+    """Yield OpenAI-compatible SSE JSON events; ignore reasoning content."""
+
+    for raw_line in response.iter_lines():
+        if not raw_line:
+            continue
+        line = raw_line.decode("utf-8", "replace") if isinstance(raw_line, bytes) else str(raw_line)
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            break
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
 def answer_question(
     query: str,
     kb_root: Path,
     user_id: str | None = None,
     directory: IdentityDirectory | None = None,
+    on_retrieved: Callable[[list[Document]], None] | None = None,
+    on_text: Callable[[str], None] | None = None,
 ) -> str:
     ensure_department_kb(kb_root)
     if directory is None:
@@ -302,11 +355,16 @@ def answer_question(
 
     documents = load_documents(kb_root)
     hits = rank_documents(documents, query)
+    if on_retrieved is not None:
+        try:
+            on_retrieved([doc for _, doc in hits])
+        except Exception:  # noqa: BLE001 - UI callback must not kill answering
+            LOG.exception("retrieval progress callback failed")
     if not hits:
         answer = no_match_answer(kb_root)
         return answer + ("\n\n" + peer_block if peer_block else "")
 
-    answer = llm_answer(query, hits, identity_context) or fallback_answer(
+    answer = llm_answer(query, hits, identity_context, on_text=on_text) or fallback_answer(
         kb_root, query, hits, identity_context
     )
     sources = ["", "**来源**"]
@@ -401,25 +459,80 @@ class MattermostBot:
             return
 
         LOG.info("question from %s: %s", post.get("user_id"), question[:200])
+        status_id = None
+        try:
+            status_post = self._api(
+                "POST",
+                "/api/v4/posts",
+                json=build_reply_payload(post, PROGRESS_SEARCHING_TEXT),
+            )
+            if isinstance(status_post, dict):
+                status_id = status_post.get("id")
+        except Exception:
+            LOG.exception("failed to post progress message")
+
+        last_edit_at = 0.0
+        last_edit_text: str | None = None
+        retrieved_prefix = ""
+
+        def edit_progress(text: str, *, force: bool = False) -> bool:
+            nonlocal last_edit_at, last_edit_text
+            if not status_id:
+                return False
+            if text == last_edit_text:
+                return True
+            now = time.monotonic()
+            if not force and now - last_edit_at < STREAM_UPDATE_INTERVAL_SECONDS:
+                return True
+            try:
+                self._api(
+                    "PUT",
+                    "/api/v4/posts/" + status_id + "/patch",
+                    json={"message": text},
+                )
+            except Exception:
+                LOG.exception("failed to update progress message")
+                return False
+            last_edit_at = now
+            last_edit_text = text
+            return True
+
+        def on_retrieved(documents: list[Document]) -> None:
+            nonlocal retrieved_prefix
+            if documents:
+                lines = [f"📚 检索到 {len(documents)} 条候选资料："]
+                lines.extend(f"- {doc.title}" for doc in documents)
+                retrieved_prefix = "\n".join(lines) + "\n\n✍️ 正在生成回答…\n\n"
+                edit_progress(retrieved_prefix + "▍", force=True)
+            else:
+                retrieved_prefix = ""
+                edit_progress("📚 未检索到直接相关的部门资料，正在整理回复…", force=True)
+
+        def on_text(partial: str) -> None:
+            edit_progress((retrieved_prefix + partial) if retrieved_prefix else partial, force=False)
+
         try:
             answer = answer_question(
                 question,
                 self.kb_root,
                 user_id=post.get("user_id"),
                 directory=load_directory(self.kb_root),
+                on_retrieved=on_retrieved,
+                on_text=on_text,
             )
         except Exception:
             LOG.exception("failed to answer question")
             answer = "抱歉，我处理这个问题时出错了。请稍后再试，或把问题发给 Owner。"
 
-        try:
-            self._api(
-                "POST",
-                "/api/v4/posts",
-                json=build_reply_payload(post, answer),
-            )
-        except Exception:
-            LOG.exception("failed to send answer")
+        if not edit_progress(answer, force=True):
+            try:
+                self._api(
+                    "POST",
+                    "/api/v4/posts",
+                    json=build_reply_payload(post, answer),
+                )
+            except Exception:
+                LOG.exception("failed to send answer")
 
     def run(self) -> None:
         self.connect_identity()
