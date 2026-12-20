@@ -48,7 +48,7 @@ LOG = logging.getLogger("dept-super-agent")
 STREAM_UPDATE_INTERVAL_SECONDS = 0.6
 TYPING_REFRESH_INTERVAL_SECONDS = 2.0
 PROGRESS_SEARCHING_TEXT = "⏳ super-agent 正在输入… 正在检索部门知识库 dept-kb…"
-MAX_CODE_TOOL_ROUNDS = 6
+MAX_CODE_TOOL_ROUNDS = 4
 
 
 def load_env_file(path: Path) -> None:
@@ -406,17 +406,26 @@ def _stream_chat_round(
     parts: list[str] = []
     reasoning_parts: list[str] = []
     calls: dict[int, dict] = {}
+    stream_started = False
     for event in _iter_sse_json(response):
         for choice in event.get("choices") or []:
             delta = choice.get("delta") or {}
             piece = delta.get("content")
             if isinstance(piece, str) and piece:
                 parts.append(piece)
+                joined = "".join(parts)
                 if on_text is not None:
-                    try:
-                        on_text("".join(parts))
-                    except Exception:  # noqa: BLE001 - UI callback must not kill generation
-                        LOG.exception("streaming on_text callback failed")
+                    # Do not display leaked raw tool-call markup.  Hold back a
+                    # response starting with "<" until we can tell whether it
+                    # is a DSML-chunk (the model sometimes writes tool calls as
+                    # plain text instead of structured tool_calls).
+                    if not _has_dsml_markup(joined):
+                        if stream_started or not joined.lstrip().startswith("<") or len(joined.lstrip()) >= 80:
+                            stream_started = True
+                            try:
+                                on_text(joined)
+                            except Exception:  # noqa: BLE001 - UI callback must not kill generation
+                                LOG.exception("streaming on_text callback failed")
             reasoning = delta.get("reasoning_content")
             if isinstance(reasoning, str) and reasoning:
                 reasoning_parts.append(reasoning)
@@ -436,6 +445,12 @@ def _stream_chat_round(
                 if isinstance(fn.get("arguments"), str):
                     entry["function"]["arguments"] += fn["arguments"]
     return "".join(parts).strip(), list(calls.values()), "".join(reasoning_parts).strip()
+
+
+def _has_dsml_markup(text: str) -> bool:
+    """Catch raw tool-call markup that should never be shown to users."""
+
+    return bool(re.search(r"<\s*/?\s*\|\s*DSML", text or "", flags=re.IGNORECASE))
 
 
 def llm_answer(
@@ -523,50 +538,72 @@ def llm_answer(
             return content or None
 
         messages = list(payload["messages"])
-        for round_index in range(MAX_CODE_TOOL_ROUNDS + 1):
-            allow_tools = round_index < MAX_CODE_TOOL_ROUNDS
+        tool_rounds = MAX_CODE_TOOL_ROUNDS
+        force_plain = False
+        for attempt in range(MAX_CODE_TOOL_ROUNDS + 4):
+            use_tools = tool_rounds > 0 and not force_plain
             round_payload = {**payload, "messages": messages}
             round_payload["tools"] = _code_tool_schemas()
-            round_payload["tool_choice"] = "auto" if allow_tools else "none"
+            round_payload["tool_choice"] = "auto" if use_tools else "none"
             result = _stream_chat_round(url, api_key, round_payload, on_text)
             if result is None:
                 return None
             content, tool_calls, reasoning = result
-            if not tool_calls:
-                return content or None
-            if not allow_tools:
-                break
-            assistant_message: dict = {
-                "role": "assistant",
-                "content": content,
-                "tool_calls": tool_calls,
-            }
-            if reasoning:
-                # Needed by reasoning-capable providers to continue a tool loop;
-                # it is never shown to users.
-                assistant_message["reasoning_content"] = reasoning
-            messages.append(assistant_message)
-            for call_index, call in enumerate(tool_calls):
-                call_id = call.get("id") or f"code_call_{round_index}_{call_index}"
-                call["id"] = call_id
-                function = call.get("function") or {}
-                name = function.get("name") or ""
-                raw_args = function.get("arguments") or "{}"
-                activity = _tool_activity_text(name, raw_args)
-                LOG.info("code tool call: %s", activity[:250])
-                if on_activity is not None:
-                    try:
-                        on_activity(activity)
-                    except Exception:  # noqa: BLE001 - UI callback must not kill a tool loop
-                        LOG.exception("code-tool activity callback failed")
-                result_text = execute_code_tool(code_access, name, raw_args)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "content": result_text,
-                    }
+            if tool_calls:
+                if not use_tools:
+                    LOG.warning("LLM returned tool calls while tool_choice=none")
+                    break
+                tool_rounds -= 1
+                assistant_message: dict = {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": tool_calls,
+                }
+                if reasoning:
+                    # Needed by reasoning-capable providers to continue a tool loop;
+                    # it is never shown to users.
+                    assistant_message["reasoning_content"] = reasoning
+                messages.append(assistant_message)
+                for call_index, call in enumerate(tool_calls):
+                    call_id = call.get("id") or f"code_call_{attempt}_{call_index}"
+                    call["id"] = call_id
+                    function = call.get("function") or {}
+                    name = function.get("name") or ""
+                    raw_args = function.get("arguments") or "{}"
+                    activity = _tool_activity_text(name, raw_args)
+                    LOG.info("code tool call: %s", activity[:250])
+                    if on_activity is not None:
+                        try:
+                            on_activity(activity)
+                        except Exception:  # noqa: BLE001 - UI callback must not kill a tool loop
+                            LOG.exception("code-tool activity callback failed")
+                    result_text = execute_code_tool(code_access, name, raw_args)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": result_text,
+                        }
+                    )
+                continue
+            if _has_dsml_markup(content):
+                LOG.warning(
+                    "LLM emitted raw DSML tool markup instead of structured tool calls; forcing plain answer"
                 )
+                if not force_plain:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "你刚才的回复把工具调用写成了正文；系统不识别这种文本，也不会执行。"
+                                "不要再输出任何工具调用标记或 XML 标签。"
+                                "请立即根据已经拿到的资料和工具结果，直接给出中文最终回答。"
+                            ),
+                        }
+                    )
+                force_plain = True
+                continue
+            return content or None
         return None
     except Exception as exc:  # noqa: BLE001 - network/API errors must not kill the bot
         LOG.warning("LLM request failed: %s", exc)

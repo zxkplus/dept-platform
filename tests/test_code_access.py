@@ -197,6 +197,40 @@ class CodeToolLoopTests(unittest.TestCase):
         self.assertIn("代码回答", result)
         self.assertIn("只读代码镜像 HEAD", result)
 
+    def test_raw_dsml_tool_markup_is_hidden_and_retried_as_plain_answer(self):
+        posted = []
+        responses = [
+            FakeStreamResponse([
+                {"choices": [{"delta": {"content": "<"}}]},
+                {"choices": [{"delta": {"content": "|DSML| calls>\n<|DSML| invoke name=\"search_code\">"}}]},
+            ]),
+            FakeStreamResponse([
+                {"choices": [{"delta": {"content": "正常的"}}]},
+                {"choices": [{"delta": {"content": "最终回答"}}]},
+            ]),
+        ]
+
+        def fake_post(url, json=None, **kwargs):
+            posted.append(json)
+            return responses.pop(0)
+
+        env = {"LLM_BASE_URL": "http://example.invalid/v1", "LLM_MODEL": "m", "LLM_API_KEY": "k"}
+        streamed = []
+        with patch.dict(os.environ, env), patch.object(
+            superagent_bot.requests, "post", side_effect=fake_post, create=True
+        ):
+            result = superagent_bot.llm_answer(
+                "一个会触发 DSML 泄露的问题",
+                [],
+                on_text=streamed.append,
+                code_access=self.access,
+            )
+
+        self.assertEqual(result, "正常的最终回答")
+        self.assertEqual(posted[1]["tool_choice"], "none")
+        self.assertIn("不要再输出任何工具调用标记", posted[1]["messages"][-1]["content"])
+        self.assertFalse(any("DSML" in text for text in streamed))
+
 
 if __name__ == "__main__":
     unittest.main()
