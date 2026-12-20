@@ -22,6 +22,12 @@ Edits are throttled to at most once per 0.6 seconds and the final answer always
 overwrites the last partial text. If the progress post cannot be updated, the
 final answer is posted as a separate message as a fallback.
 
+While the answer is being prepared, the bot also publishes Mattermost's native
+typing event (`POST /api/v4/users/{self.user_id}/typing`), refreshed every 2
+seconds, so the channel shows “super-agent is typing…”. Root-channel mentions
+target the channel; thread mentions include `parent_id` so the indicator is
+scoped to that thread. The indicator is always stopped in a `finally` block.
+
 Required environment (kept outside Git):
 
 - `MATTERMOST_URL`

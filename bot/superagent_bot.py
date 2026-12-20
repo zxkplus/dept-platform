@@ -20,6 +20,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -44,6 +45,7 @@ from isolation import IsolationError, ensure_department_kb, is_inside_root
 ROOT = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("dept-super-agent")
 STREAM_UPDATE_INTERVAL_SECONDS = 0.6
+TYPING_REFRESH_INTERVAL_SECONDS = 2.0
 PROGRESS_SEARCHING_TEXT = "⏳ 已收到问题，正在检索部门知识库 dept-kb…"
 
 
@@ -391,6 +393,52 @@ def build_reply_payload(post: dict, answer: str) -> dict:
     return payload
 
 
+def build_typing_payload(post: dict) -> dict:
+    payload = {"channel_id": post.get("channel_id")}
+    if post.get("root_id"):
+        payload["parent_id"] = post["root_id"]
+    return payload
+
+
+class TypingIndicator:
+    """Publish Mattermost's native 'is typing…' event while an answer is built."""
+
+    def __init__(self, bot: "MattermostBot", post: dict, interval: float | None = None) -> None:
+        self.bot = bot
+        self.payload = build_typing_payload(post)
+        self.interval = TYPING_REFRESH_INTERVAL_SECONDS if interval is None else interval
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _send(self) -> None:
+        if not self.bot.user_id or not self.payload.get("channel_id"):
+            return
+        try:
+            self.bot._api(
+                "POST",
+                "/api/v4/users/" + self.bot.user_id + "/typing",
+                json=self.payload,
+            )
+        except Exception:  # noqa: BLE001 - typing hints are best effort
+            LOG.debug("failed to publish typing event", exc_info=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self._send()
+
+    def start(self) -> None:
+        self._send()
+        self._thread = threading.Thread(
+            target=self._run, name="superagent-typing", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+
 class MattermostBot:
     def __init__(self) -> None:
         self.url = os.getenv("MATTERMOST_URL", "http://127.0.0.1:8065").rstrip("/")
@@ -460,6 +508,14 @@ class MattermostBot:
             return
 
         LOG.info("question from %s: %s", post.get("user_id"), question[:200])
+        typing = TypingIndicator(self, post)
+        typing.start()
+        try:
+            self._answer_with_progress(post, question)
+        finally:
+            typing.stop()
+
+    def _answer_with_progress(self, post: dict, question: str) -> None:
         status_id = None
         try:
             status_post = self._api(

@@ -158,12 +158,20 @@ class StreamingTests(unittest.TestCase):
         ):
             bot.handle_post(post)
 
-        post_calls = [call for call in calls if call[0] == "POST"]
+        post_calls = [
+            call for call in calls if call[0] == "POST" and call[1] == "/api/v4/posts"
+        ]
+        typing_calls = [
+            call for call in calls if call[0] == "POST" and call[1].endswith("/typing")
+        ]
         patch_calls = [call for call in calls if call[0] == "PUT"]
         self.assertEqual(len(post_calls), 1)
         self.assertEqual(post_calls[0][1], "/api/v4/posts")
         self.assertIn("正在检索部门知识库", post_calls[0][2]["message"])
         self.assertEqual(post_calls[0][2]["channel_id"], "channel-1")
+        self.assertEqual(len(typing_calls), 1)
+        self.assertEqual(typing_calls[0][1], "/api/v4/users/bot-1/typing")
+        self.assertEqual(typing_calls[0][2], {"channel_id": "channel-1"})
         self.assertTrue(all(call[1] == "/api/v4/posts/status-1/patch" for call in patch_calls))
         messages = [call[2]["message"] for call in patch_calls]
         self.assertTrue(any("检索到 1 条候选资料" in message and "示例文章" in message for message in messages))
@@ -198,8 +206,23 @@ class StreamingTests(unittest.TestCase):
         }
         with patch.object(superagent_bot, "answer_question", side_effect=fake_answer):
             bot.handle_post(post)
-        self.assertEqual(calls[0][2]["root_id"], "thread-root-1")
-        self.assertEqual(calls[0][2]["channel_id"], "channel-1")
+        post_calls = [call for call in calls if call[1] == "/api/v4/posts"]
+        typing_calls = [call for call in calls if call[1].endswith("/typing")]
+        self.assertEqual(post_calls[0][2]["root_id"], "thread-root-1")
+        self.assertEqual(post_calls[0][2]["channel_id"], "channel-1")
+        self.assertEqual(typing_calls[0][2]["parent_id"], "thread-root-1")
+
+    def test_typing_payload_is_channel_scoped_for_root_and_thread_mentions(self):
+        self.assertEqual(
+            superagent_bot.build_typing_payload({"channel_id": "chan-1"}),
+            {"channel_id": "chan-1"},
+        )
+        self.assertEqual(
+            superagent_bot.build_typing_payload(
+                {"channel_id": "chan-1", "root_id": "root-1"}
+            ),
+            {"channel_id": "chan-1", "parent_id": "root-1"},
+        )
 
 
 if __name__ == "__main__":

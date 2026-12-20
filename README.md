@@ -44,6 +44,11 @@ Super-agent bot 已在 `bot/` 中实现；部门知识库和设备端诊断作�
 最终答案文本，**不展示模型的内部 reasoning_content**。进度消息约每 0.6 秒
 最多编辑一次，完成时强制写最终文本。
 
+另外，处理期间会调用 Mattermost 原生 typing 接口
+`POST /api/v4/users/{self.user_id}/typing`，频道底部显示 **super-agent 正在输入…**；
+每 2 秒续一次，答案结束后停止。在频道主时间线提问时提示作用于整个频道；在线程
+里提问时带 `parent_id`，提示出现在对应线程。
+
 bot 还会读取私有 `dept-kb/people/` 中登记的职业标签，按提问者方向调整回答重点，
 并从名册中推荐可咨询的同事。**职业标签只用于个性化推荐，不是权限**；权限角色
 （知识库 `owner` / `editor` / `member`）与 Mattermost 原生管理员角色分开设计。
