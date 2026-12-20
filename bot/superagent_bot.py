@@ -48,7 +48,7 @@ LOG = logging.getLogger("dept-super-agent")
 STREAM_UPDATE_INTERVAL_SECONDS = 0.6
 TYPING_REFRESH_INTERVAL_SECONDS = 2.0
 PROGRESS_SEARCHING_TEXT = "⏳ super-agent 正在输入… 正在检索部门知识库 dept-kb…"
-MAX_CODE_TOOL_ROUNDS = 4
+MAX_CODE_TOOL_ROUNDS = 6
 
 
 def load_env_file(path: Path) -> None:
@@ -475,6 +475,7 @@ def llm_answer(
             "仓库是 srv-profilometer-measurement（整机软件）和 measure_project（测量算法）。"
             "当问题涉及源码实现、文件位置、函数、接口、调用链、配置项、报错原因或精确数字，"
             "而 dept-kb 资料不足以确认时，先调用工具查证；搜索没命中可以换关键词或列目录。"
+            "工具调用要有节制：通常 1–3 轮足够，拿到能回答问题的证据后马上回答，不要无休止搜索。"
             "工具只能读，不能修改文件，也不能执行任意命令。"
             "引用代码证据要带 `repo/path:line`（例如 `srv-profilometer-measurement/internal/foo.go:123`），"
             "并写明工具返回的 commit；没有工具返回的证据，不要声称自己看过源码。"
@@ -525,9 +526,8 @@ def llm_answer(
         for round_index in range(MAX_CODE_TOOL_ROUNDS + 1):
             allow_tools = round_index < MAX_CODE_TOOL_ROUNDS
             round_payload = {**payload, "messages": messages}
-            if allow_tools:
-                round_payload["tools"] = _code_tool_schemas()
-                round_payload["tool_choice"] = "auto"
+            round_payload["tools"] = _code_tool_schemas()
+            round_payload["tool_choice"] = "auto" if allow_tools else "none"
             result = _stream_chat_round(url, api_key, round_payload, on_text)
             if result is None:
                 return None
