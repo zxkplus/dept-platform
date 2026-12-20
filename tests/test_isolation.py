@@ -125,6 +125,21 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("个人知识库", err.getvalue())
 
+    def test_reply_payload_stays_in_channel_for_root_mentions(self):
+        payload = superagent_bot.build_reply_payload(
+            {"channel_id": "chan-1", "root_id": ""}, "hello"
+        )
+        self.assertEqual(payload, {"channel_id": "chan-1", "message": "hello"})
+        self.assertNotIn("root_id", payload)
+
+    def test_reply_payload_stays_in_thread_for_thread_mentions(self):
+        payload = superagent_bot.build_reply_payload(
+            {"channel_id": "chan-1", "root_id": "root-1"}, "hello"
+        )
+        self.assertEqual(
+            payload, {"channel_id": "chan-1", "message": "hello", "root_id": "root-1"}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

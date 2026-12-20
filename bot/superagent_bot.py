@@ -8,7 +8,8 @@ The bot:
 - answers through an OpenAI-compatible LLM when configured, otherwise
   falls back to an extractive answer,
 - personalizes answer focus with the asker's registered occupational tags,
-- appends source links and replies in the post's thread.
+- appends source links and replies in the channel; a mention that is itself
+  inside a thread gets its answer in that same thread.
 """
 
 from __future__ import annotations
@@ -319,6 +320,18 @@ def answer_question(
     return result
 
 
+def build_reply_payload(post: dict, answer: str) -> dict:
+    """Reply in the channel for root mentions; stay in-thread for thread mentions."""
+
+    payload = {
+        "channel_id": post.get("channel_id"),
+        "message": answer,
+    }
+    if post.get("root_id"):
+        payload["root_id"] = post["root_id"]
+    return payload
+
+
 class MattermostBot:
     def __init__(self) -> None:
         self.url = os.getenv("MATTERMOST_URL", "http://127.0.0.1:8065").rstrip("/")
@@ -399,16 +412,11 @@ class MattermostBot:
             LOG.exception("failed to answer question")
             answer = "抱歉，我处理这个问题时出错了。请稍后再试，或把问题发给 Owner。"
 
-        root_id = post.get("root_id") or post_id
         try:
             self._api(
                 "POST",
                 "/api/v4/posts",
-                json={
-                    "channel_id": post.get("channel_id"),
-                    "message": answer,
-                    "root_id": root_id,
-                },
+                json=build_reply_payload(post, answer),
             )
         except Exception:
             LOG.exception("failed to send answer")

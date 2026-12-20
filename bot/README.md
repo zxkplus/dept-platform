@@ -2,7 +2,8 @@
 
 `superagent_bot.py` connects to Mattermost as the bot account `super-agent`,
 searches the local `dept-kb` Markdown knowledge base, and answers mentions with
-source citations.
+source citations. A mention in the channel timeline gets a channel-timeline
+reply; a mention inside an existing thread gets its reply in that thread.
 
 Required environment (kept outside Git):
 
