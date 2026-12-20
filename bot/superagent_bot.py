@@ -516,7 +516,9 @@ def llm_answer(
             {"role": "user", "content": user},
         ],
         "temperature": 0.2,
-        "max_tokens": 800,
+        # Code/tool rounds carry hidden reasoning plus tool payloads; give the
+        # final plain answer enough room to finish instead of cutting mid-word.
+        "max_tokens": 2000 if code_access is not None else 800,
     }
     try:
         url = base_url.rstrip("/") + "/chat/completions"
