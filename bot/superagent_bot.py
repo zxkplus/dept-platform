@@ -40,6 +40,7 @@ from identity import (
     suggest_peers,
 )
 from isolation import IsolationError, ensure_department_kb, is_inside_root
+from code_access import CODE_REPOS, CodeAccess, CodeAccessError, code_access_from_env
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +48,7 @@ LOG = logging.getLogger("dept-super-agent")
 STREAM_UPDATE_INTERVAL_SECONDS = 0.6
 TYPING_REFRESH_INTERVAL_SECONDS = 2.0
 PROGRESS_SEARCHING_TEXT = "⏳ super-agent 正在输入… 正在检索部门知识库 dept-kb…"
+MAX_CODE_TOOL_ROUNDS = 4
 
 
 def load_env_file(path: Path) -> None:
@@ -238,11 +240,211 @@ def fallback_answer(
     return "\n".join(lines)
 
 
+def _code_tool_schemas() -> list[dict]:
+    repos = list(CODE_REPOS)
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "search_code",
+                "description": (
+                    "只读：在指定的源码仓库中做不区分大小写的字面搜索。"
+                    "结果是 repo、path、line、text。query 应是简短英文标识符或错误文本。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "literal search text"},
+                        "repo": {"type": "string", "enum": repos},
+                        "max_results": {"type": "integer", "minimum": 1, "maximum": 25},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_code",
+                "description": (
+                    "只读：按行号读取源码仓库中一个文件的内容（HEAD 版本）。"
+                    "返回带行号的 text、commit、total_lines。每次最多 160 行。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo": {"type": "string", "enum": repos},
+                        "path": {"type": "string", "description": "repo-relative POSIX path"},
+                        "start_line": {"type": "integer", "minimum": 1},
+                        "end_line": {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["repo", "path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_code_files",
+                "description": "只读：按路径前缀列出源码仓库 HEAD 中的文件。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo": {"type": "string", "enum": repos},
+                        "prefix": {"type": "string", "description": "repository-relative prefix"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                    },
+                    "required": ["repo"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "repo_info",
+                "description": "只读：查看源码仓库 HEAD 的 commit、日期和提交说明。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"repo": {"type": "string", "enum": repos}},
+                    "required": [],
+                },
+            },
+        },
+    ]
+
+
+def _tool_activity_text(name: str, raw_args: str) -> str:
+    try:
+        args = json.loads(raw_args or "{}")
+    except (json.JSONDecodeError, TypeError):
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+    if name == "search_code":
+        return f"search_code({str(args.get('query', ''))[:70]!r})"
+    if name == "read_code":
+        return f"read_code({args.get('repo', '?')}:{args.get('path', '?')})"
+    if name == "list_code_files":
+        return f"list_code_files({args.get('repo', '?')}:{args.get('prefix', '')})"
+    if name == "repo_info":
+        return f"repo_info({args.get('repo', 'all')})"
+    return f"{name}(…)"
+
+
+def execute_code_tool(code_access: CodeAccess, name: str, raw_args: str) -> str:
+    """Run one allowlisted read-only code tool and return JSON for the LLM."""
+
+    try:
+        args = json.loads(raw_args or "{}")
+    except (json.JSONDecodeError, TypeError) as exc:
+        return json.dumps({"ok": False, "error": f"invalid JSON arguments: {exc}"}, ensure_ascii=False)
+    if not isinstance(args, dict):
+        return json.dumps({"ok": False, "error": "arguments must be a JSON object"}, ensure_ascii=False)
+
+    try:
+        if name == "search_code":
+            hits = code_access.search(
+                args.get("query", ""),
+                repo=args.get("repo"),
+                max_results=args.get("max_results", 12),
+            )
+            payload = {
+                "ok": True,
+                "query": args.get("query", ""),
+                "count": len(hits),
+                "results": [hit.as_dict() for hit in hits],
+            }
+        elif name == "read_code":
+            payload = {
+                "ok": True,
+                **code_access.read_file(
+                    args.get("repo", ""),
+                    args.get("path", ""),
+                    args.get("start_line", 1),
+                    args.get("end_line", 80),
+                ),
+            }
+        elif name == "list_code_files":
+            payload = {
+                "ok": True,
+                **code_access.list_files(
+                    args.get("repo", ""),
+                    args.get("prefix", ""),
+                    args.get("limit", 80),
+                ),
+            }
+        elif name == "repo_info":
+            payload = {"ok": True, "repos": code_access.repo_info(args.get("repo"))}
+        else:
+            payload = {"ok": False, "error": f"unknown code tool: {name}"}
+    except (CodeAccessError, ValueError, TypeError) as exc:
+        payload = {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - tool failure must go back to the model
+        LOG.exception("code tool %s failed", name)
+        payload = {"ok": False, "error": f"tool failed: {exc}"}
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _stream_chat_round(
+    url: str,
+    api_key: str,
+    payload: dict,
+    on_text: Callable[[str], None] | None,
+) -> tuple[str, list[dict], str] | None:
+    """POST one streaming chat round and collect content + fragmented tool calls."""
+
+    response = requests.post(
+        url,
+        headers={"Authorization": "Bearer " + api_key},
+        json={**payload, "stream": True},
+        timeout=80,
+        stream=True,
+    )
+    if response.status_code != 200:
+        LOG.warning("LLM stream returned %s: %s", response.status_code, response.text[:300])
+        return None
+    parts: list[str] = []
+    reasoning_parts: list[str] = []
+    calls: dict[int, dict] = {}
+    for event in _iter_sse_json(response):
+        for choice in event.get("choices") or []:
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if isinstance(piece, str) and piece:
+                parts.append(piece)
+                if on_text is not None:
+                    try:
+                        on_text("".join(parts))
+                    except Exception:  # noqa: BLE001 - UI callback must not kill generation
+                        LOG.exception("streaming on_text callback failed")
+            reasoning = delta.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning:
+                reasoning_parts.append(reasoning)
+            for tool_part in delta.get("tool_calls") or []:
+                index = tool_part.get("index", 0)
+                entry = calls.setdefault(
+                    index,
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tool_part.get("id"):
+                    entry["id"] = str(tool_part["id"])
+                if tool_part.get("type"):
+                    entry["type"] = str(tool_part["type"])
+                fn = tool_part.get("function") or {}
+                if fn.get("name") and not entry["function"]["name"]:
+                    entry["function"]["name"] = str(fn["name"])
+                if isinstance(fn.get("arguments"), str):
+                    entry["function"]["arguments"] += fn["arguments"]
+    return "".join(parts).strip(), list(calls.values()), "".join(reasoning_parts).strip()
+
+
 def llm_answer(
     query: str,
     hits: list[tuple[float, Document]],
     identity_context: IdentityContext | None = None,
     on_text: Callable[[str], None] | None = None,
+    code_access: CodeAccess | None = None,
+    on_activity: Callable[[str], None] | None = None,
 ) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     base_url = os.getenv("LLM_BASE_URL", "").strip()
@@ -258,7 +460,8 @@ def llm_answer(
 
     system = (
         "你是工业事业部的 Super-agent，负责基于部门知识库 dept-kb 回答问题。"
-        "只能使用用户消息中提供的编号资料；不要编造资料里没有的数字、接口、责任人、日期或结论。"
+        "回答依据只能是用户消息中提供的编号资料，以及只读代码工具返回的源码；"
+        "不要编造资料里没有的数字、接口、责任人、日期或结论。"
         "回答要简洁、中文，先给结论，再给依据或下一步。引用资料时用 [1]、[2] 这样的编号。"
         "如果资料不足以回答，明确说明缺少什么信息，不要猜测。"
         "不要输出“根据资料”之类的空话；不要假装看过未提供的文件。"
@@ -266,10 +469,30 @@ def llm_answer(
         "如果消息里带有【提问者职业标签】，只把它当作表达重点和下一步建议的提示，"
         "不要当作事实来源，也不要因此省略来源、不确定性或降低证据标准。"
     )
+    if code_access is not None:
+        system += (
+            "\n\n你可以使用只读代码工具 search_code、read_code、list_code_files、repo_info。"
+            "仓库是 srv-profilometer-measurement（整机软件）和 measure_project（测量算法）。"
+            "当问题涉及源码实现、文件位置、函数、接口、调用链、配置项、报错原因或精确数字，"
+            "而 dept-kb 资料不足以确认时，先调用工具查证；搜索没命中可以换关键词或列目录。"
+            "工具只能读，不能修改文件，也不能执行任意命令。"
+            "引用代码证据要带 `repo/path:line`（例如 `srv-profilometer-measurement/internal/foo.go:123`），"
+            "并写明工具返回的 commit；没有工具返回的证据，不要声称自己看过源码。"
+        )
+        try:
+            repo_versions = "；".join(
+                f"{item['repo']}@{item['commit'][:12]} ({item['commit_date']})"
+                for item in code_access.repo_info()
+            )
+            if repo_versions:
+                system += "\n当前只读代码镜像 HEAD：" + repo_versions + "。"
+        except CodeAccessError as exc:
+            LOG.warning("could not read repo versions: %s", exc)
     user = ""
     if identity_context is not None:
         user += identity_context.prompt + "\n\n"
-    user += f"问题：{query}\n\n资料：\n\n" + "\n\n".join(source_blocks)
+    user += f"问题：{query}\n\n资料：\n\n"
+    user += "\n\n".join(source_blocks) if source_blocks else "（dept-kb 没有检索到相关条目）"
     payload = {
         "model": model,
         "messages": [
@@ -280,42 +503,71 @@ def llm_answer(
         "max_tokens": 800,
     }
     try:
-        if on_text is not None:
+        url = base_url.rstrip("/") + "/chat/completions"
+        if code_access is None:
+            if on_text is not None:
+                result = _stream_chat_round(url, api_key, payload, on_text)
+                return (result[0] or None) if result is not None else None
+
             response = requests.post(
-                base_url.rstrip("/") + "/chat/completions",
+                url,
                 headers={"Authorization": "Bearer " + api_key},
-                json={**payload, "stream": True},
+                json=payload,
                 timeout=80,
-                stream=True,
             )
             if response.status_code != 200:
-                LOG.warning("LLM stream returned %s: %s", response.status_code, response.text[:300])
+                LOG.warning("LLM returned %s: %s", response.status_code, response.text[:300])
                 return None
-            parts: list[str] = []
-            for event in _iter_sse_json(response):
-                for choice in event.get("choices") or []:
-                    delta = choice.get("delta") or {}
-                    piece = delta.get("content")
-                    if isinstance(piece, str) and piece:
-                        parts.append(piece)
-                        try:
-                            on_text("".join(parts))
-                        except Exception:  # noqa: BLE001 - UI callback must not kill generation
-                            LOG.exception("streaming on_text callback failed")
-            content = "".join(parts).strip()
+            content = response.json()["choices"][0]["message"]["content"].strip()
             return content or None
 
-        response = requests.post(
-            base_url.rstrip("/") + "/chat/completions",
-            headers={"Authorization": "Bearer " + api_key},
-            json=payload,
-            timeout=80,
-        )
-        if response.status_code != 200:
-            LOG.warning("LLM returned %s: %s", response.status_code, response.text[:300])
-            return None
-        content = response.json()["choices"][0]["message"]["content"].strip()
-        return content or None
+        messages = list(payload["messages"])
+        for round_index in range(MAX_CODE_TOOL_ROUNDS + 1):
+            allow_tools = round_index < MAX_CODE_TOOL_ROUNDS
+            round_payload = {**payload, "messages": messages}
+            if allow_tools:
+                round_payload["tools"] = _code_tool_schemas()
+                round_payload["tool_choice"] = "auto"
+            result = _stream_chat_round(url, api_key, round_payload, on_text)
+            if result is None:
+                return None
+            content, tool_calls, reasoning = result
+            if not tool_calls:
+                return content or None
+            if not allow_tools:
+                break
+            assistant_message: dict = {
+                "role": "assistant",
+                "content": content,
+                "tool_calls": tool_calls,
+            }
+            if reasoning:
+                # Needed by reasoning-capable providers to continue a tool loop;
+                # it is never shown to users.
+                assistant_message["reasoning_content"] = reasoning
+            messages.append(assistant_message)
+            for call_index, call in enumerate(tool_calls):
+                call_id = call.get("id") or f"code_call_{round_index}_{call_index}"
+                call["id"] = call_id
+                function = call.get("function") or {}
+                name = function.get("name") or ""
+                raw_args = function.get("arguments") or "{}"
+                activity = _tool_activity_text(name, raw_args)
+                LOG.info("code tool call: %s", activity[:250])
+                if on_activity is not None:
+                    try:
+                        on_activity(activity)
+                    except Exception:  # noqa: BLE001 - UI callback must not kill a tool loop
+                        LOG.exception("code-tool activity callback failed")
+                result_text = execute_code_tool(code_access, name, raw_args)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": result_text,
+                    }
+                )
+        return None
     except Exception as exc:  # noqa: BLE001 - network/API errors must not kill the bot
         LOG.warning("LLM request failed: %s", exc)
         return None
@@ -349,10 +601,12 @@ def answer_question(
     directory: IdentityDirectory | None = None,
     on_retrieved: Callable[[list[Document]], None] | None = None,
     on_text: Callable[[str], None] | None = None,
+    on_activity: Callable[[str], None] | None = None,
 ) -> str:
     ensure_department_kb(kb_root)
     if directory is None:
         directory = load_directory(kb_root)
+    code_access = code_access_from_env()
     identity_context = identity_context_for(directory, user_id)
     peer_block = format_peer_block(suggest_peers(directory, user_id, query))
 
@@ -363,18 +617,37 @@ def answer_question(
             on_retrieved([doc for _, doc in hits])
         except Exception:  # noqa: BLE001 - UI callback must not kill answering
             LOG.exception("retrieval progress callback failed")
-    if not hits:
+    if not hits and code_access is None:
         answer = no_match_answer(kb_root)
         return answer + ("\n\n" + peer_block if peer_block else "")
 
-    answer = llm_answer(query, hits, identity_context, on_text=on_text) or fallback_answer(
-        kb_root, query, hits, identity_context
+    answer = llm_answer(
+        query,
+        hits,
+        identity_context,
+        on_text=on_text,
+        code_access=code_access,
+        on_activity=on_activity,
     )
+    if not answer:
+        answer = fallback_answer(kb_root, query, hits, identity_context) if hits else no_match_answer(kb_root)
     sources = ["", "**来源**"]
     for i, (_, doc) in enumerate(hits, 1):
         sources.append(source_line(kb_root, i, doc))
+    if code_access is not None:
+        try:
+            repo_info = code_access.repo_info()
+            labels = "、".join(
+                f"`{item['repo']}@{item['commit'][:8]}`" for item in repo_info
+            )
+            sources.append(
+                f"- 只读代码镜像 HEAD：{labels}；源码引用见回答中的 `repo/path:line`"
+            )
+        except CodeAccessError as exc:
+            LOG.warning("could not read code repo info: %s", exc)
     sources.append("")
-    sources.append("> Super-agent 依据 dept-kb 生成；关键结论请找 Owner 确认。")
+    basis = "dept-kb 与只读代码镜像" if code_access is not None else "dept-kb"
+    sources.append(f"> Super-agent 依据 {basis} 生成；关键结论请找 Owner 确认。")
     result = answer + "\n".join(sources)
     if peer_block:
         result += "\n\n" + peer_block
@@ -570,6 +843,10 @@ class MattermostBot:
         def on_text(partial: str) -> None:
             edit_progress((retrieved_prefix + partial) if retrieved_prefix else partial, force=False)
 
+        def on_activity(activity: str) -> None:
+            prefix = retrieved_prefix or "📚 未检索到直接相关的部门资料。\n\n"
+            edit_progress(prefix + "🛠 正在查代码：" + activity + "\n\n", force=True)
+
         try:
             answer = answer_question(
                 question,
@@ -578,6 +855,7 @@ class MattermostBot:
                 directory=load_directory(self.kb_root),
                 on_retrieved=on_retrieved,
                 on_text=on_text,
+                on_activity=on_activity,
             )
         except Exception:
             LOG.exception("failed to answer question")

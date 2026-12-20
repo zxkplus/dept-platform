@@ -34,6 +34,23 @@ starts with `⏳ super-agent 正在输入…` and the retrieval stage includes
 `✍️ super-agent 正在输入… 正在生成回答…`. Those are ordinary message text and
 remain visible in narrow windows and mobile views.
 
+### Read-only code access
+
+When `DEPT_CODE_DIR` points at a directory with source mirrors, the bot passes
+four OpenAI-compatible read-only tools to the model: `search_code`,
+`read_code`, `list_code_files`, and `repo_info`. It can search the HEAD
+snapshots of `srv-profilometer-measurement` and `measure_project`; citations
+must use `repo/path:line` and the commit. The progress message shows
+`🛠 正在查代码：…` while a tool runs.
+
+`code_access.py` is the only path to source: repository names hit an explicit
+allowlist, literal search uses fixed `git grep -F` arguments, reads use
+`git show HEAD:<path>` (committed blobs, not arbitrary files), path traversal
+is rejected, and sensitive names such as `.env*`, `*.pem`, `*.key`, `id_rsa`
+are blocked. There is no write method, no shell, no git mutation, and no
+environment-variable access via this module. Mirrors are refreshed out of
+band; the bot only sees the checked-out commit.
+
 Required environment (kept outside Git):
 
 - `MATTERMOST_URL`
@@ -41,6 +58,7 @@ Required environment (kept outside Git):
 - `MATTERMOST_BOT_TOKEN`
 - `MATTERMOST_CHANNEL_ID` (optional comma-separated allowlist)
 - `DEPT_KB_DIR`
+- `DEPT_CODE_DIR` (optional; read-only source mirrors, e.g. `~/workspace/dept-code`)
 - `KB_WEB_BASE_URL` (optional; used to build links to knowledge articles)
 - `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` (optional; without them the bot
   falls back to an extractive answer)

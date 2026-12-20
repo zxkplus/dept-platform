@@ -53,6 +53,20 @@ Super-agent bot 已在 `bot/` 中实现；部门知识库和设备端诊断作�
 原生 `.msg-typing` 隐藏（`display: none`）。因此进度消息正文里也带了
 `super-agent 正在输入…`，这条提示是普通消息文本，不受该 CSS 影响。
 
+### 只读代码访问
+
+设置 `DEPT_CODE_DIR`（例如 `/home/industai/workspace/dept-code`）后，
+`@super-agent` 可以用 OpenAI-compatible tool calling 调用 4 个**只读**工具：
+`search_code`、`read_code`、`list_code_files`、`repo_info`，查看
+`srv-profilometer-measurement` 和 `measure_project` 两个源码仓库的 HEAD 快照。
+回答中会带 `repo/path:line` 和 commit；进度消息会显示 `🛠 正在查代码：…`。
+
+代码镜像放在知识库之外；`bot/code_access.py` 只实现读操作：仓库名必须命中
+白名单，`search_code` 使用固定参数的 `git grep -F`，`read_code` 通过
+`git show HEAD:<path>` 读取已提交文件，路径不能越出仓库，也不暴露任意 shell。
+`.env*`、`.pem`、`.key`、`id_rsa` 等敏感文件名会被拒读。该能力不授予编辑、
+提交、运行命令或写配置的权限。
+
 bot 还会读取私有 `dept-kb/people/` 中登记的职业标签，按提问者方向调整回答重点，
 并从名册中推荐可咨询的同事。**职业标签只用于个性化推荐，不是权限**；权限角色
 （知识库 `owner` / `editor` / `member`）与 Mattermost 原生管理员角色分开设计。
