@@ -13,7 +13,7 @@
 
 | 项 | 内容 | 结果 |
 |---|---|---|
-| B1 | `dsh-mattermost` Node 单测（含 adapter、工具、bridge client、identity、device tools） | **通过** 70/70 |
+| B1 | `dsh-mattermost` Node 单测（含 adapter、工具、bridge client、identity、device tools） | **通过** 70/70（初始基线 c13362f）→ **71/71**（t17 修复后新增 output-schema 契约测试，最终 HEAD 13f6a8f） |
 | B2 | Python bridge 测试 | **通过** 13/13 |
 | B3 | 现有旧 bot 模块测试（code_access/device_access/code_runner） | **通过** 9/9、7/7、5/5；旧 bot 文件相对基线无 diff |
 | R1 | rc.4 组合/启动（`tools/dsh --version`、`--dump-config`、Web 启动） | **通过**（0.3.0-rc.4；1563 行含 verifier fixture，stderr 0；bot 上线） |
@@ -94,7 +94,8 @@ cd /home/industai/workspace/dept-platform/dsh-mattermost
 node scripts/link-runtime.mjs
 # link-runtime: node_modules -> ~/.local/share/dsh-runtime/dsh-0.3.0-rc.4/node_modules (DSH 0.3.0-rc.4, Node 24.22.3 runtime)
 node --test
-# tests 70 / pass 70 / fail 0 / duration_ms 1365.8
+# c13362f 初始基线：tests 70 / pass 70 / fail 0 / duration_ms 1365.8
+# t17 修复后（13f6a8f）复跑：tests 71 / pass 71 / fail 0（新增真实 get_run/trial error:null 输出 schema 契约测试）
 
 cd /home/industai/workspace/dept-platform
 python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'   # Ran 13 tests, OK
@@ -262,7 +263,7 @@ Prompt（A，post `ezpod1nkntys5muscqmio4mfkc`）：`deploy1_trial_model`，`mod
 | 非白名单频道 | 新 bot 与 A 均加入 `dsh-poc-other`，在其中 `@dsh-verify-bot` 发帖；15s 无回复；`im_messages` 该 chat 行数=0 | ✅ 不入库不派发 |
 | 非 @ 消息 | 在 `dsh-poc-test` 发普通消息；无回复；`im_messages` 入库且 `dispatch:"done", outcome:{"kind":"ignored"}` | ✅ 符合设计 |
 | 代码/路径逃逸 | §4.1 四项（.env、..、/etc/passwd、outbox 路径） | ✅ 全部拒绝 |
-| 出站守卫 | 本轮模型拒绝调用 `/etc/passwd`（未产生收据）；单测 70/70 覆盖 outbox/链接/`at`/`emoji`；rc.2 轮次已实测 drop | ⚠️ 未在 rc.4 重新触发，代码未变 |
+| 出站守卫 | 本轮模型拒绝调用 `/etc/passwd`（未产生收据）；单测（t17 后 71/71）覆盖 outbox/链接/`at`/`emoji`；rc.2 轮次已实测 drop | ⚠️ 未在 rc.4 重新触发，代码未变 |
 | 沙箱残留 | 测试后 `docker ps` → 仅 `dept-mm`、`dept-mm-pg` | ✅ |
 | 测试产物 | `workspace/outbox/artifacts/<uuid>/` 生成 2 张图（sine、simulated_task） | 清理见 §7 |
 | token/密钥扫描 | 扫 `dept-platform/dsh-mattermost`、`docs`、`dsh.log` 中 test bot token / 生产 bot token / A token / DEEPSEEK key → **0 命中**；`dsh.log` 无 `Bearer` | ✅ |
