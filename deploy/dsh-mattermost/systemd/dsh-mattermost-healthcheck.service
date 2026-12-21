@@ -1,0 +1,13 @@
+# Optional health-check unit (runs the healthcheck script once).
+# Template only: do not install/enable/start as part of t19.
+[Unit]
+Description=Health check for dept-superagent DSH Mattermost service
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=DSH_MATTERMOST_PORT=3090
+ExecStart=%h/workspace/dept-platform/deploy/dsh-mattermost/scripts/healthcheck.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dsh-mattermost-healthcheck

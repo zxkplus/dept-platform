@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Prepare a persistent DSH_HOME + mattermost-prod profile without starting anything.
+#
+# Creates only non-secret directories and the DSH profile (via the pinned rc.4 CLI).
+# It does NOT create the Mattermost bot record, does NOT write secrets, does NOT
+# install/start systemd units and refuses to touch the production desktop home.
+#
+# Usage:
+#   deploy/dsh-mattermost/scripts/prepare-profile.sh
+#   deploy/dsh-mattermost/scripts/prepare-profile.sh --home /tmp/dsh-mm-shadow/home
+#   ... --profile mattermost-prod --repo /home/industai/workspace/dept-platform
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../../.." && pwd)"
+PROFILE="mattermost-prod"
+HOME_DIR="${HOME:-/home/industai}/.local/share/dsh-mattermost/home"
+IM_BUNDLE_VERSION="0.3.0-rc.4"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --home) HOME_DIR="${2:?--home requires a directory}"; shift 2 ;;
+    --profile) PROFILE="${2:?--profile requires a name}"; shift 2 ;;
+    --repo) REPO_ROOT="$(cd -- "${2:?--repo requires a directory}" && pwd)"; shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "prepare-profile: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+PRODUCTION_HOME="$(realpath -m -- /home/industai/.dsh)"
+HOME_REAL="$(realpath -m -- "$HOME_DIR")"
+case "$HOME_REAL" in
+  "$PRODUCTION_HOME"|"$PRODUCTION_HOME"/*)
+    echo "prepare-profile: refusing to use the production desktop DSH_HOME ($PRODUCTION_HOME)" >&2
+    exit 2 ;;
+esac
+
+RUNTIME_ROOT="${DSH_RUNTIME_ROOT:-$HOME/.local/share/dsh-runtime}"
+WORKSPACE_DIR="$(dirname -- "$HOME_REAL")/workspace"
+OUTBOX_DIR="$WORKSPACE_DIR/outbox"
+LOGS_DIR="$(dirname -- "$HOME_REAL")/logs"
+TMP_DIR="$(dirname -- "$HOME_REAL")/tmp"
+BACKUP_DIR="$(dirname -- "$HOME_REAL")/backups"
+CONFIG_DIR="$HOME/.config/dsh-mattermost"
+
+if [ ! -x "$REPO_ROOT/tools/dsh" ]; then
+  echo "prepare-profile: tools/dsh not found under $REPO_ROOT" >&2
+  exit 1
+fi
+
+version="$(DSH_HOME="$HOME_REAL" DSH_RUNTIME_ROOT="$RUNTIME_ROOT" "$REPO_ROOT/tools/dsh" --version 2>&1)" || {
+  echo "prepare-profile: pinned runtime is not ready." >&2
+  echo "$version" >&2
+  echo "prepare-profile: run tools/setup-dsh-runtime.sh first." >&2
+  exit 1
+}
+if [ "$version" != "0.3.0-rc.4" ]; then
+  echo "prepare-profile: expected DSH 0.3.0-rc.4, got: $version" >&2
+  exit 1
+fi
+
+# The local bundle imports the @deepseek-ai/* packages from its own node_modules
+# symlink; link it to the pinned runtime before composing the profile.
+NODE_BIN="$RUNTIME_ROOT/node-v24.22.3-linux-x64/bin/node"
+if [ ! -x "$NODE_BIN" ]; then
+  echo "prepare-profile: pinned Node not found at $NODE_BIN" >&2
+  exit 1
+fi
+(cd "$REPO_ROOT/dsh-mattermost" && DSH_RUNTIME_ROOT="$RUNTIME_ROOT" "$NODE_BIN" scripts/link-runtime.mjs)
+
+umask 077
+mkdir -p "$HOME_REAL/profiles" "$WORKSPACE_DIR" "$OUTBOX_DIR" "$LOGS_DIR" "$TMP_DIR" "$BACKUP_DIR" "$CONFIG_DIR"
+chmod 700 "$HOME_REAL" "$WORKSPACE_DIR" "$OUTBOX_DIR" "$LOGS_DIR" "$TMP_DIR" "$BACKUP_DIR" "$CONFIG_DIR"
+
+PROFILE_DIR="$HOME_REAL/profiles/$PROFILE"
+PROFILE_TEMPLATE_DIR="$REPO_ROOT/deploy/dsh-mattermost/profile"
+
+if [ ! -f "$PROFILE_DIR/package.json" ]; then
+  echo "prepare-profile: initializing profile $PROFILE from the shipped web template..."
+  DSH_HOME="$HOME_REAL" DSH_RUNTIME_ROOT="$RUNTIME_ROOT" \
+    "$REPO_ROOT/tools/dsh" --profile "$PROFILE" --from-default-profile web --dump-config >/dev/null
+  if [ ! -f "$PROFILE_DIR/package.json" ]; then
+    echo "prepare-profile: profile was not created at $PROFILE_DIR" >&2
+    exit 1
+  fi
+fi
+
+add_bundle_if_missing() {
+  local spec="$1" marker="$2"
+  if grep -q -- "$marker" "$PROFILE_DIR/package.json"; then
+    return 0
+  fi
+  echo "prepare-profile: adding $spec to profile $PROFILE..."
+  DSH_HOME="$HOME_REAL" DSH_RUNTIME_ROOT="$RUNTIME_ROOT" \
+    "$REPO_ROOT/tools/dsh" plugin --profile "$PROFILE" add "$spec"
+}
+
+# Order matters: the IM bundle must precede the local Mattermost bundle patch layer.
+add_bundle_if_missing "@deepseek-ai/dsh-im-bundle@$IM_BUNDLE_VERSION" '"@deepseek-ai/dsh-im-bundle"'
+add_bundle_if_missing "link:$REPO_ROOT/dsh-mattermost" '"@local/dsh-mattermost"'
+
+if ! grep -q 'audit-exporter' "$PROFILE_DIR/cordis.patch.yml" 2>/dev/null; then
+  if [ -f "$PROFILE_DIR/cordis.patch.yml" ]; then
+    cp "$PROFILE_TEMPLATE_DIR/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml.prod-template"
+  fi
+  echo "prepare-profile: audit sink row not present; template written to $PROFILE_DIR/cordis.patch.yml.prod-template"
+fi
+
+# Validate the composed profile (read-only) and require the PoC rows.
+dump="$(DSH_HOME="$HOME_REAL" DSH_RUNTIME_ROOT="$RUNTIME_ROOT" \
+  "$REPO_ROOT/tools/dsh" --profile "$PROFILE" --dump-config 2>/tmp/dsh-prepare-profile.err)" || {
+  echo "prepare-profile: --dump-config failed:" >&2
+  cat /tmp/dsh-prepare-profile.err >&2
+  exit 1
+}
+if [ -s /tmp/dsh-prepare-profile.err ]; then
+  echo "prepare-profile: --dump-config wrote warnings to stderr:" >&2
+  cat /tmp/dsh-prepare-profile.err >&2
+fi
+for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools; do
+  if ! printf '%s\n' "$dump" | grep -q -- "- id: $id"; then
+    echo "prepare-profile: composed profile is missing row: $id" >&2
+    exit 1
+  fi
+done
+
+echo
+echo "prepare-profile: DSH_HOME=$HOME_REAL (dirs: workspace=$WORKSPACE_DIR, outbox=$OUTBOX_DIR, logs=$LOGS_DIR, backups=$BACKUP_DIR, tmp=$TMP_DIR)"
+echo "prepare-profile: profile=$PROFILE verified (--dump-config ok); no service was installed or started."
+echo "Next (manually, after review):"
+echo "  1) install runtime.env to $CONFIG_DIR/runtime.env (mode 600) from deploy/dsh-mattermost/runtime.env.example"
+echo "  2) merge deploy/dsh-mattermost/profile/cordis.patch.yml into $PROFILE_DIR/cordis.patch.yml (for the audit sink)"
+echo "  3) create the Mattermost bot record inside this DSH_HOME (Bots page or reviewed fixture) when ready"
+echo "  4) install/start the systemd unit only per docs/dsh-mattermost-production-runbook.md"

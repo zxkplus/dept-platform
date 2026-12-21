@@ -1,7 +1,7 @@
 # Super-agent → DSH IM runtime 迁移方案
 
 > 基线：`docs/dsh-mattermost-poc-design.md`、`docs/dsh-mattermost-poc-verification.md` 与 `/home/industai/workspace/dept-platform/dsh-mattermost`。
-> 状态：PoC 已通过独立验证与复核（t10 pass），并已导入 `dept-platform` 分支 `feat/dsh-mattermost`（t11）；t12 已把验收运行时切到官方 DSH 0.3.0-rc.4 + Node 24.22.3（见 [`dsh-runtime-rc4.md`](dsh-runtime-rc4.md)）并产出工具迁移设计（[`dsh-tool-migration.md`](dsh-tool-migration.md)）。生产 `dept-platform` 的 Super-agent 尚未切流。本文给出下一阶段的拆分、权限、工具迁移、切流和回滚方案。
+> 状态：PoC 已通过独立验证与复核（t10 pass），并已导入 `dept-platform` 分支 `feat/dsh-mattermost`（t11）；t12 已把验收运行时切到官方 DSH 0.3.0-rc.4 + Node 24.22.3（见 [`dsh-runtime-rc4.md`](dsh-runtime-rc4.md)）并产出工具迁移设计（[`dsh-tool-migration.md`](dsh-tool-migration.md)）。**生产部署、持久 DSH_HOME/profile、密钥注入、shadow/pilot、切流/回滚、备份恢复与 L4/L6 记录以 t19 的 [`dsh-mattermost-production-runbook.md`](dsh-mattermost-production-runbook.md) 与 `deploy/dsh-mattermost/` 模板为准**；本文保留迁移阶段拆分与权限模型。生产 `dept-platform` 的 Super-agent 尚未切流。
 
 ## 1. 当前基线
 
@@ -88,12 +88,14 @@ PoC 的 `access` 是 bot/chat/user 白名单，不等于按人工具权限。生
 
 ## 6. 运行与部署
 
+具体命令/模板/验收清单见 [`dsh-mattermost-production-runbook.md`](dsh-mattermost-production-runbook.md) 与 `deploy/dsh-mattermost/`（t19，仅准备、未安装/未切流）。概要：
+
 1. 选择并准备代码仓库；固定 DSH 版本；为 adapter 配置 CI（`node --test`、lint、构建）。
 2. 生产 profile 使用持久 `$DSH_HOME`，单进程；profile 只引用发布包，不引用 `/tmp` 运行时。
 3. 通过 Connector 创建生产 bot；token 存 DSH 凭据库；频道白名单先只开一个测试频道。
 4. 配置模型路由与 API key；确认不落日志、不进仓库。
-5. 先以 **shadow mode** 运行：新旧 bot 都在测试频道，旧 bot 继续回答生产，DSH bot 只记录/比对；通过后再切换频道白名单。
-6. 旧 Python bot 保留回滚开关；切换期间不双答同一频道。
+5. 先以 **独立 shadow bot + shadow 频道**并行验证（不是用生产 bot 双进程；同一 bot token 同时连接会双答）；通过后再按 runbook 的切流窗口切换生产频道。
+6. 旧 Python bot 保留回滚开关；切换期间旧服务必须停止，禁止与 DSH 同时用同一 bot token 回答同一频道。
 
 ## 7. 分阶段
 
@@ -101,7 +103,7 @@ PoC 的 `access` 是 bot/chat/user 白名单，不等于按人工具权限。生
 |---|---|---|
 | P0（完成） | DSH Mattermost PoC、只读 KB、文件/图片回复、会话恢复、独立验证与复核 | t10 pass；50 tests；真实 E2E |
 | P1 | 代码归属与生产 profile；稳定 DSH 运行时；真实模型冒烟 | 生产前检查表通过；bot 可重启恢复 |
-| P2 | 迁移只读 code_access / device_access / chat_files；补齐工具单测（t13/t14：代码只读、`read_attachment`、`execute_python`、deploy_1 只读与写/试算工具均已接入；70 Node + 13 Python 测试通过） | 只读工具在 PoC 频道通过，无额外权限 |
+| P2 | 迁移只读 code_access / device_access / chat_files；补齐工具单测（t13/t14：代码只读、`read_attachment`、`execute_python`、deploy_1 只读与写/试算工具均已接入；t18 后 77 Node + 13 Python 测试通过，t13/t14 时为 70 Node） | 只读工具在 PoC 频道通过，无额外权限 |
 | P3 | 写工具（模型保存/试算）、按用户授权、审计与备份；并发/重试/回滚（t14 已落 `<im-trigger>` header + identity tracker + Node/bridge 双检 actor；t18 将同 turn 多用户 claim 标为 ambiguous 并 fail-closed 拒绝写直到 turn 结束，默认仍推荐 `followup`；持久审计文件仍待补） | Owner 写成功；非 Owner 被拒；失败可恢复 |
 | P4 | 体验补齐：进度/流式/typing、线程级 `/new`、history backfill、附件抽取 | 与现有 bot 主要场景对等 |
 | P5 | 生产切流、shadow 对比、监控与回滚演练 | 生产群验收；旧 bot 可一键回退 |

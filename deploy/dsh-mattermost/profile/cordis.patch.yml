@@ -1,0 +1,16 @@
+# Production profile patch layer (applied after the configured bundle layers).
+#
+# The PoC bundles already define the Mattermost connector/router/preset rows;
+# production paths, provider/model, write users and audit path are supplied by
+# ~/.config/dsh-mattermost/runtime.env (see runtime.env.example).  Do not
+# restate whole rows here unless you intend to replace their complete config:
+# a patch replaces the targeted row's entire `config` object.
+#
+# Audit sink (L6): mount the standalone logger exporter template so
+# `[business-tools] deploy_1 write ...` audit records are persisted to JSONL.
+# The path is this checkout's deploy template; adjust if the checkout moves.
+- insert:
+    - id: audit-exporter
+      name: /home/industai/workspace/dept-platform/deploy/dsh-mattermost/audit/audit-exporter.mjs
+      config:
+        file: !!js process.env.DSH_MATTERMOST_AUDIT_LOG ?? (process.env.HOME + '/.local/share/dsh-mattermost/logs/audit.jsonl')

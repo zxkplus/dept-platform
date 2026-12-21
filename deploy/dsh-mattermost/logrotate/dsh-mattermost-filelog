@@ -1,0 +1,14 @@
+# Optional rotation template when the service uses file logging instead of journald.
+# The default unit uses StandardOutput=journal (journald rotation); if the operator
+# changes it to StandardOutput=append:/home/industai/.local/share/dsh-mattermost/logs/service.log,
+# install this template only when approved. Do not install as part of the PoC.
+/home/industai/.local/share/dsh-mattermost/logs/service.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su industai industai
+}

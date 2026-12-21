@@ -1,0 +1,14 @@
+# Optional timer: run the DSH Mattermost health check every 5 minutes.
+# Template only: do not install/enable/start as part of t19.
+[Unit]
+Description=Periodic health check for dept-superagent DSH Mattermost service
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=10s
+Unit=dsh-mattermost-healthcheck.service
+
+[Install]
+WantedBy=timers.target

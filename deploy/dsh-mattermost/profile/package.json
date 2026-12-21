@@ -1,0 +1,18 @@
+{
+  "name": "dsh-profile-mattermost-prod",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh-im-bundle": "0.3.0-rc.4",
+    "@local/dsh-mattermost": "link:/home/industai/workspace/dept-platform/dsh-mattermost"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-im-bundle",
+        "@local/dsh-mattermost"
+      ]
+    }
+  }
+}

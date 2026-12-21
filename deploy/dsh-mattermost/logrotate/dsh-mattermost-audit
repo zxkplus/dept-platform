@@ -1,0 +1,17 @@
+# Audit JSONL rotation template (L6).
+# The audit-exporter opens/closes the file for each record, so copytruncate is safe.
+# Install only when approved (e.g. /etc/logrotate.d/dsh-mattermost-audit, mode 644,
+# owned by root, or a user-managed logrotate timer). This template performs no install.
+#
+# Keep audit records long enough for incident review (90 days shown). Backup/restrict
+# the rotated files (they contain Mattermost user ids and tool outcomes, no secrets).
+/home/industai/.local/share/dsh-mattermost/logs/audit.jsonl {
+    daily
+    rotate 90
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su industai industai
+}

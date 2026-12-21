@@ -1,0 +1,3 @@
+# Profile root entry list. The tree is composed from dsh.profile.bundles in
+# package.json, then cordis.patch.yml, then any --patch overlays. Leave empty.
+[]

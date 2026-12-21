@@ -1,0 +1,46 @@
+# User systemd unit template for the DSH Mattermost service (production candidate).
+# Template only: do NOT install/enable/start this unit as part of the PoC.
+#
+# Install (when approved, by the operator):
+#   cp deploy/dsh-mattermost/systemd/dsh-mattermost.service \
+#      ~/.config/systemd/user/dsh-mattermost.service
+#   systemctl --user daemon-reload
+#   # do not start until the cutover checklist in docs/dsh-mattermost-production-runbook.md is met
+#
+# Requires ~/.config/dsh-mattermost/runtime.env (mode 600) and the pinned runtime.
+[Unit]
+Description=Dept Super-agent (DSH Mattermost runtime)
+Documentation=file:///home/industai/workspace/dept-platform/docs/dsh-mattermost-production-runbook.md
+After=network-online.target
+Wants=network-online.target
+# Allow StartLimit* in [Unit] (systemd 230+).
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/dept-platform
+EnvironmentFile=%h/.config/dsh-mattermost/runtime.env
+Environment=DSH_HOME=%h/.local/share/dsh-mattermost/home
+Environment=DSH_RUNTIME_ROOT=%h/.local/share/dsh-runtime
+Environment=TMPDIR=%h/.local/share/dsh-mattermost/tmp
+Environment=DSH_MATTERMOST_PORT=3090
+# tools/dsh validates ~/.local/share/dsh-runtime against tools/runtime.lock.json
+# and runs the pinned Node 24.22.3 + @deepseek-ai/dsh@0.3.0-rc.4 CLI.
+ExecStart=%h/workspace/dept-platform/tools/dsh --profile mattermost-prod --no-open --host 127.0.0.1 --port 3090
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+KillSignal=SIGTERM
+# Keep file creations private (DSH_HOME, sessions, audit, workspace).
+UMask=0077
+LimitNOFILE=65536
+# Conservative hardening. Do NOT set PrivateTmp=true: execute_python mounts a
+# host temp directory into Docker and the Docker daemon must see that path.
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dsh-mattermost
+
+[Install]
+WantedBy=default.target
