@@ -124,6 +124,35 @@ test('identity tracker fails closed for missing headers, non-IM sources, non-hos
   assert.equal(tracker.resolveActor({ agent: { session: { id: 'session-child' } } }), undefined)
 })
 
+test('same-turn claims from different users mark the turn ambiguous and deny writes until turn end (L2 steer)', () => {
+  const records = new Map([['session-1', record('session-1')]])
+  const { ctx, emit } = fakeCtx(records)
+  const tracker = createIdentityTracker(ctx)
+  const exec = { agent: { session: { id: 'session-1' } } }
+
+  emit('agent/inbox/claimed', { agent: { session: { id: 'session-1' } }, message: message('alice', 1), turn: 1 })
+  assert.equal(tracker.resolveActor(exec)?.userId, 'alice')
+  // delivery=steer merges Bob's later message into Alice's running turn: both users are now
+  // candidates for turn 1, so no write may be authorized for either of them.
+  emit('agent/inbox/claimed', { agent: { session: { id: 'session-1' } }, message: message('bob', 2), turn: 1 })
+  assert.equal(tracker.resolveActor(exec), undefined)
+  assert.equal(tracker.active.get('session-1')?.ambiguous, true)
+  // Even another claim by Alice in the same turn does not clear the ambiguity.
+  emit('agent/inbox/claimed', { agent: { session: { id: 'session-1' } }, message: message('alice', 3), turn: 1 })
+  assert.equal(tracker.resolveActor(exec), undefined)
+
+  emit('session/event', { id: 'session-1' }, { type: 'turn/end', data: { turn: 1 } })
+  assert.equal(tracker.resolveActor(exec), undefined)
+  // A fresh turn starts clean.
+  emit('agent/inbox/claimed', { agent: { session: { id: 'session-1' } }, message: message('alice', 4), turn: 2 })
+  assert.equal(tracker.resolveActor(exec)?.userId, 'alice')
+  emit('agent/inbox/claimed', { agent: { session: { id: 'session-1' } }, message: message('bob', 5), turn: 2 })
+  assert.equal(tracker.resolveActor(exec), undefined)
+  emit('session/event', { id: 'session-1' }, { type: 'turn/end', data: { turn: 2 } })
+  emit('agent/inbox/claimed', { agent: { session: { id: 'session-1' } }, message: message('bob', 6), turn: 3 })
+  assert.equal(tracker.resolveActor(exec)?.userId, 'bob')
+})
+
 test('write-user allow-list is exact and empty means deny-all', () => {
   assert.equal(isWriteUserAuthorized('alice', []), false)
   assert.equal(isWriteUserAuthorized('alice', undefined), false)

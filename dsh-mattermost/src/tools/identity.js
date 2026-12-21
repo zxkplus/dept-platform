@@ -46,7 +46,7 @@ export function isWriteUserAuthorized(userId, writeUsers) {
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - plugin context with `im` and `on`.
  * @returns {{
- *   active: Map<string, { userId: string, turn: number, messageId?: string, seq?: number, claimedAt: number }>,
+ *   active: Map<string, { userId: string, turn: number, messageId?: string, seq?: number, claimedAt: number, ambiguous?: boolean }>,
  *   resolveActor: (exec?: object) => ({ userId: string, sessionId: string, chatKey?: string, turn: number, messageId?: string, seq?: number } | undefined),
  *   dispose: () => void,
  * }}
@@ -63,12 +63,35 @@ export function createIdentityTracker(ctx) {
     if (typeof im?.sessions?.get !== 'function' || im.sessions.get(sessionId) === undefined) return
     const header = parseTriggerHeader(message)
     if (!header) return
+    const existing = active.get(sessionId)
+    if (existing && existing.turn === turn) {
+      // L2 fail-closed: two different users claimed into the same turn (e.g. delivery=steer merging
+      // a later message into a running turn, or a malformed/duplicate claim).  Mark the turn
+      // ambiguous and deny all write tools until it ends; never let the second user's claim silently
+      // replace the first user's authorization.
+      if (existing.ambiguous || existing.userId !== header.userId) {
+        active.set(sessionId, {
+          ...existing,
+          ambiguous: true,
+          claimedAt: Date.now(),
+        })
+        return
+      }
+      active.set(sessionId, {
+        ...existing,
+        messageId: message.id,
+        seq: header.seq,
+        claimedAt: Date.now(),
+      })
+      return
+    }
     active.set(sessionId, {
       userId: header.userId,
       turn,
       messageId: message.id,
       seq: header.seq,
       claimedAt: Date.now(),
+      ambiguous: false,
     })
   }
 
@@ -104,7 +127,7 @@ export function createIdentityTracker(ctx) {
       if (record === undefined || record === null) return undefined
       if (record.sessionId !== undefined && record.sessionId !== sessionId) return undefined
       const entry = active.get(sessionId)
-      if (!entry) return undefined
+      if (!entry || entry.ambiguous) return undefined
       const home = Array.isArray(record.bindings) ? record.bindings.find(binding => binding?.home) : undefined
       const chatKey = home?.chat ?? record.bindings?.[0]?.chat
       return { userId: entry.userId, sessionId, ...(chatKey ? { chatKey } : {}), turn: entry.turn, ...(entry.messageId ? { messageId: entry.messageId } : {}), ...(entry.seq !== undefined ? { seq: entry.seq } : {}) }

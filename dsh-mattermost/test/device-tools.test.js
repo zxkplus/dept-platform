@@ -245,6 +245,36 @@ test('write tools fail closed for missing trigger, non-hosted, sub-agent, empty 
   assert.equal(empty.bridge.calls.length, 0)
 })
 
+test('steer same-turn A/B claims poison write authorization for both users until the turn ends (L2)', async (t) => {
+  const { tool, bridge, exec, claim, emit, audits } = setup(t)
+  const updateArgs = {
+    model_id: 'm1', expected_revision: 81, dry_run: true, changes: [{ path: '/name', value: 'x' }],
+  }
+  claim('alice', 1)
+  claim('bob', 1) // same turn: steer merged Bob's message into Alice's running turn
+  const deniedA = await tool('deploy1_update_model').execute(updateArgs, exec())
+  assert.equal(deniedA.error.code, 'unauthorized')
+  const deniedTrial = await tool('deploy1_trial_model').execute({
+    model_id: 'm1', run_id: 'r1', role: 'localization',
+  }, exec())
+  assert.equal(deniedTrial.error.code, 'unauthorized')
+  assert.equal(bridge.calls.length, 0)
+  assert.ok(audits.some(line => line.includes('outcome=denied') && line.includes('reason=no_actor')))
+
+  emit('session/event', { id: SESSION_ID }, { type: 'turn/end', data: { turn: 1 } })
+  claim('bob', 2)
+  assert.equal((await tool('deploy1_update_model').execute(updateArgs, exec())).error.code, 'unauthorized')
+  assert.equal(bridge.calls.length, 0)
+  assert.ok(audits.some(line => line.includes('user=bob') && line.includes('reason=not_write_user')))
+
+  claim('alice', 3)
+  const allowed = await tool('deploy1_update_model').execute(updateArgs, exec())
+  assert.equal(allowed.ok, true)
+  assert.equal(bridge.calls.length, 1)
+  assert.deepEqual(bridge.calls[0].options.actor, { mattermostUserId: 'alice' })
+  assert.equal(bridge.calls[0].args.dry_run, true)
+})
+
 test('deploy1_trial_model requires authorization, forwards trial arguments and never saves a model', async (t) => {
   const { tool, bridge, exec, claim } = setup(t)
   const args = {

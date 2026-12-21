@@ -102,7 +102,7 @@ PoC 的 `access` 是 bot/chat/user 白名单，不等于按人工具权限。生
 | P0（完成） | DSH Mattermost PoC、只读 KB、文件/图片回复、会话恢复、独立验证与复核 | t10 pass；50 tests；真实 E2E |
 | P1 | 代码归属与生产 profile；稳定 DSH 运行时；真实模型冒烟 | 生产前检查表通过；bot 可重启恢复 |
 | P2 | 迁移只读 code_access / device_access / chat_files；补齐工具单测（t13/t14：代码只读、`read_attachment`、`execute_python`、deploy_1 只读与写/试算工具均已接入；70 Node + 13 Python 测试通过） | 只读工具在 PoC 频道通过，无额外权限 |
-| P3 | 写工具（模型保存/试算）、按用户授权、审计与备份；并发/重试/回滚（t14 已落 `<im-trigger>` header + identity tracker + Node/bridge 双检 actor；真实 dry_run/试算 E2E 待 t15；持久审计文件仍待补） | Owner 写成功；非 Owner 被拒；失败可恢复 |
+| P3 | 写工具（模型保存/试算）、按用户授权、审计与备份；并发/重试/回滚（t14 已落 `<im-trigger>` header + identity tracker + Node/bridge 双检 actor；t18 将同 turn 多用户 claim 标为 ambiguous 并 fail-closed 拒绝写直到 turn 结束，默认仍推荐 `followup`；持久审计文件仍待补） | Owner 写成功；非 Owner 被拒；失败可恢复 |
 | P4 | 体验补齐：进度/流式/typing、线程级 `/new`、history backfill、附件抽取 | 与现有 bot 主要场景对等 |
 | P5 | 生产切流、shadow 对比、监控与回滚演练 | 生产群验收；旧 bot 可一键回退 |
 

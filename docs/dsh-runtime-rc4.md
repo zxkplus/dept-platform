@@ -1,7 +1,8 @@
-# DSH 0.3.0-rc.4 官方运行时（t12）
+# DSH 0.3.0-rc.4 官方运行时（t12，t18 锁定/硬化）
 
 > 结论：PoC 验收运行时已从桌面 AppImage 的 `app.asar`（DSH 0.3.0-rc.2，`tools/dsh030`）切换到**官方 npm 发布包 `@deepseek-ai/dsh@0.3.0-rc.4` + 固定 Node.js v24.22.3**。
 > 大二进制安装在仓库外（`$HOME/.local/share/dsh-runtime`），仓库只包含可复现的 setup/启动脚本与 profile 命令。生产 `dept-platform` bot 与生产 profile **未切换**。
+> t18 硬化：运行时由 `tools/runtime.lock.json` + `tools/dsh-runtime/package.json` + `tools/dsh-runtime/package-lock.json` 锁定；setup 用 `npm ci` 安装完整 lock 树并用 `tools/check-dsh-runtime.mjs` 校验；`tools/dsh` 每次启动前校验并在 realpath 规范化后拒绝生产 `DSH_HOME`。
 
 ## 1. 安装（可复现）
 
@@ -14,9 +15,24 @@ tools/setup-dsh-runtime.sh
 
 脚本执行：
 
-1. 下载官方 `https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz`，用同目录 `SHASUMS256.txt` 校验 SHA-256（固定值 `4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb`），解压到 `$RUNTIME_ROOT/node-v24.22.3-linux-x64`。
-2. 用该 Node 自带的 npm（11.19.1）把 `@deepseek-ai/dsh@0.3.0-rc.4` 和 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.4` 安装到 `$RUNTIME_ROOT/dsh-0.3.0-rc.4`（隔离 `HOME`/npm cache 在 runtime 根下，不污染 `~/.npm`）。
-3. 写 `$RUNTIME_ROOT/runtime.json` 记录 node/dsh/im-bundle 版本与路径；重复运行幂等，`--force` 重装。
+1. 下载官方 `https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz`，用同目录 `SHASUMS256.txt` 校验 SHA-256，并与固定值 `4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb`（同时记录在 `tools/runtime.lock.json`）比较；不一致立即失败。解压到 `$RUNTIME_ROOT/node-v24.22.3-linux-x64`。
+2. 把仓库提交的 `tools/dsh-runtime/package.json` 与 `tools/dsh-runtime/package-lock.json` 复制到 `$RUNTIME_ROOT/dsh-0.3.0-rc.4/`，用该 Node 自带 npm（11.x）执行 **`npm ci`**（完整 lock，顶层与所有传递依赖的精确版本 + integrity；隔离 `HOME`/npm cache 在 runtime 根下，不污染 `~/.npm`）。`package.json` 的两个顶层依赖精确固定为 `0.3.0-rc.4`，不再产生 `^` 范围漂移。
+3. 用 `tools/check-dsh-runtime.mjs` 校验安装树与 `tools/runtime.lock.json`：
+   - Node 版本/平台 = `24.22.3` / `linux-x64`；
+   - `tools/dsh-runtime/package-lock.json` 的 SHA-256 与 lock 记录一致，runtime 前缀的 `package.json`/`package-lock.json` 来自同一 lock；
+   - 14 个顶层/关键传递 `@deepseek-ai/*` 包（dsh、dsh-im-bundle、dsh-im/-connector/-session-commands/-tools/-base/-web-app、cordis、cordis-plugin-http/-im-core/-im-markdown、satori-element、schemastery）的安装版本与 lock 中 version/integrity 一致。
+4. 写 `$RUNTIME_ROOT/runtime.json` 记录 node/dsh/im-bundle 版本、路径与 lock 信息；重复运行幂等（lock 校验通过则跳过），`--force` 重装 dsh 包（保留已安装 Node；Node 不匹配时自动重新安装）。
+
+锁定文件与校验器：
+
+| 文件 | 作用 |
+|---|---|
+| `tools/runtime.lock.json` | 小型快照：Node 版本 + tarball SHA-256、DSH/im-bundle 版本、npm lock 路径 + SHA-256、14 个关键包版本 + integrity |
+| `tools/dsh-runtime/package.json` | 精确顶层依赖 `@deepseek-ai/dsh@0.3.0-rc.4`、`@deepseek-ai/dsh-im-bundle@0.3.0-rc.4` |
+| `tools/dsh-runtime/package-lock.json` | npm 全量 lock（845 个包条目，含传递依赖精确版本与 integrity）；`npm ci` 的唯一来源 |
+| `tools/check-dsh-runtime.mjs` | 校验器；setup 安装后调用，`tools/dsh` 每次启动前调用；不匹配时退出 1 并提示 `--force` 重装 |
+
+版本环境变量 `DSH_NODE_VERSION` / `DSH_CLI_VERSION` 已禁用（与 lock 不一致时 setup 直接失败），避免 setup 与 `tools/dsh` 固定路径不一致；升级运行时必须同时更新 lock/package-lock/脚本常量。`tools/dsh` 启动前若发现运行时 lock 不匹配会拒绝启动（`tools/dsh --version` 同样先校验运行时）。
 
 实际安装结果（本机）：
 
@@ -47,7 +63,8 @@ tools/dsh --profile mattermost-poc --dump-config
 行为说明：
 
 - 使用 `$DSH_RUNTIME_ROOT/node-v24.22.3-linux-x64/bin/node` 运行 `$DSH_RUNTIME_ROOT/dsh-0.3.0-rc.4/node_modules/@deepseek-ai/dsh/lib/bin.js`。
-- `DSH_HOME` 未设置时默认 `/tmp/dsh-mm-rc4/home`；**拒绝** `/home/industai/.dsh`，除非显式 `DSH_ALLOW_PRODUCTION_HOME=1`（防止 PoC 误改生产 profile）。
+- `DSH_HOME` 未设置时默认 `/tmp/dsh-mm-rc4/home`；**拒绝**生产 `/home/industai/.dsh`，除非显式 `DSH_ALLOW_PRODUCTION_HOME=1`（防止 PoC 误改生产 profile）。比较基于 `realpath -m` 规范化后的路径：`/home/industai/.dsh/`、`/home/industai/./.dsh`、相对 `./.dsh`、以及指向该目录的符号链接都会被拒绝（`--version`/`--help` 不读 profile，仍允许）。
+- 启动前执行 `tools/check-dsh-runtime.mjs --root "$DSH_RUNTIME_ROOT" --quiet`；运行时与 `tools/runtime.lock.json` 不一致则拒绝执行（避免半升级/漂移的依赖树）。
 - PATH 中的 `dsh` 是 0.1.5-rc.1，仍不可用；`tools/dsh030` 是历史 rc.2 wrappers，不再作为验收运行时。
 
 ## 3. 独立 profile 与验证记录
@@ -75,8 +92,9 @@ grep -nE "id: (im-http|im-core|im-markdown|im$|im-session-commands|im-connector|
 |---|---|
 | `tools/dsh --version` | `0.3.0-rc.4`，exit 0 |
 | profile 依赖 | `@deepseek-ai/dsh-im-bundle` 0.3.0-rc.4；bundles 顺序 `dsh-base`, `dsh-web-app`, `dsh-im-bundle`, `@local/dsh-mattermost` |
-| `--dump-config` | exit 0；1516 行；stderr 0 行；包含 `im-http`/`im-core`/`im-markdown`/`im`/`im-session-commands`/`im-connector`/`im-connector-mattermost`/`mattermost-router`/`preset-mattermost` |
-| 现有测试（rc.4 包） | `cd dsh-mattermost && node --test`（Node 24.22.3）→ **50 tests / 50 pass / 0 fail** |
+| `--dump-config` | exit 0；1558 行（t13/t14 后）；stderr 0 行；包含 `im-http`/`im-core`/`im-markdown`/`im`/`im-session-commands`/`im-connector`/`im-connector-mattermost`/`mattermost-router`/`preset-mattermost`/`mc-business-tools` |
+| 运行时锁定校验 | `tools/dsh --version` 启动前通过 `check-dsh-runtime.mjs`（Node v24.22.3、DSH 0.3.0-rc.4、14 个关键包、npm lock SHA 一致） |
+| 现有测试（rc.4 包） | `cd dsh-mattermost && node --test`（Node 24.22.3）→ **77 tests / 77 pass / 0 fail**（t18：L1 DSH_HOME 防护、L2 steer 歧义、L3 runtime lock） |
 | PoC Web 启动 | `DSH_HOME=/tmp/dsh-mm-rc4/home DEPT_KB_DIR=... tools/dsh --profile mattermost-poc --no-open --port 0` → 打印 `dsh web: http://127.0.0.1:37263/?token=...`，stderr 为空；25s 后由 timeout 终止 |
 | 运行日志 | 无安装脚本/缺包导致的启动错误 |
 

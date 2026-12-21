@@ -13,11 +13,16 @@
 #                     set explicitly for another isolated home.
 #                     The production /home/industai/.dsh is refused unless
 #                     DSH_ALLOW_PRODUCTION_HOME=1 is set (this PoC must not migrate production).
+#                     The comparison is realpath/canonical-path based: trailing slashes, relative
+#                     paths and symlinks resolving to the production home are refused too.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 RUNTIME_ROOT="${DSH_RUNTIME_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/dsh-runtime}"
 NODE_BIN="$RUNTIME_ROOT/node-v24.22.3-linux-x64/bin/node"
 DSH_BIN="$RUNTIME_ROOT/dsh-0.3.0-rc.4/node_modules/@deepseek-ai/dsh/lib/bin.js"
+PRODUCTION_HOME="/home/industai/.dsh"
 
 if [ ! -x "$NODE_BIN" ]; then
   echo "dsh: pinned Node 24.22.3 not found at $NODE_BIN; run tools/setup-dsh-runtime.sh" >&2
@@ -36,11 +41,24 @@ fi
 case "${1:-}" in
   --version|-V|--help|-h) ;;
   *)
-    if [ "$DSH_HOME" = "/home/industai/.dsh" ] && [ "${DSH_ALLOW_PRODUCTION_HOME:-0}" != "1" ]; then
-      echo "dsh: refusing production DSH_HOME=/home/industai/.dsh (set DSH_ALLOW_PRODUCTION_HOME=1 only when intentionally migrating production)" >&2
-      exit 2
+    if [ "${DSH_ALLOW_PRODUCTION_HOME:-0}" != "1" ]; then
+      if ! command -v realpath >/dev/null 2>&1; then
+        echo "dsh: cannot canonicalize DSH_HOME (coreutils realpath is required)" >&2
+        exit 2
+      fi
+      HOME_REAL="$(realpath -m -- "$DSH_HOME")"
+      PROD_REAL="$(realpath -m -- "$PRODUCTION_HOME")"
+      if [ "$HOME_REAL" = "$PROD_REAL" ]; then
+        echo "dsh: refusing production DSH_HOME (resolved to $PROD_REAL; input: $DSH_HOME)" >&2
+        echo "dsh: set DSH_HOME to an isolated home; DSH_ALLOW_PRODUCTION_HOME=1 only when intentionally migrating production" >&2
+        exit 2
+      fi
     fi
     ;;
 esac
+
+if [ -f "$REPO_ROOT/tools/check-dsh-runtime.mjs" ]; then
+  "$NODE_BIN" "$REPO_ROOT/tools/check-dsh-runtime.mjs" --root "$RUNTIME_ROOT" --quiet
+fi
 
 exec "$NODE_BIN" "$DSH_BIN" "$@"

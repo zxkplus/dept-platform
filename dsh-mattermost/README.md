@@ -1,6 +1,6 @@
 # @local/dsh-mattermost — Mattermost platform plugin PoC
 
-> **运行时（t12 更新）**：本目录由 PoC 工作区导入 `dept-platform` 分支 `feat/dsh-mattermost`；包内默认路径、文档与测试命令已改为本仓库的 `dept-platform/dsh-mattermost` 与 `../docs/`（不提交 `node_modules`、`workspace/.dsh` 或任何测试产物）。验收运行时已从桌面 AppImage 的 DSH 0.3.0-rc.2（历史包装器 `dsh030`，不在本仓库）切换到**官方 npm 包 `@deepseek-ai/dsh@0.3.0-rc.4` + 固定 Node.js v24.22.3**；`package.json` 的 peerDependencies 与 profile（`dsh-base`/`dsh-web-app`/`dsh-im-bundle`）均为 rc.4。安装/启动见 [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md)，业务工具迁移设计见 [`../docs/dsh-tool-migration.md`](../docs/dsh-tool-migration.md)。PoC 的端到端历史验证记录仍基于 rc.2；rc.4 已完成 `--version`、`--dump-config`、71 个单测与 Web 启动验证。
+> **运行时（t12/t18 更新）**：本目录由 PoC 工作区导入 `dept-platform` 分支 `feat/dsh-mattermost`；包内默认路径、文档与测试命令已改为本仓库的 `dept-platform/dsh-mattermost` 与 `../docs/`（不提交 `node_modules`、`workspace/.dsh` 或任何测试产物）。验收运行时已从桌面 AppImage 的 DSH 0.3.0-rc.2（历史包装器 `dsh030`，不在本仓库）切换到**官方 npm 包 `@deepseek-ai/dsh@0.3.0-rc.4` + 固定 Node.js v24.22.3**，安装由 [`tools/runtime.lock.json`](../tools/runtime.lock.json) + [`tools/dsh-runtime/package-lock.json`](../tools/dsh-runtime/package-lock.json) 锁定（Node tarball SHA、npm 全量 lock、关键包 version/integrity）；`tools/dsh` 启动前校验运行时并拒绝生产 `DSH_HOME`（含尾斜杠/相对路径/符号链接的 realpath 规范化）。`package.json` 的 peerDependencies 与 profile（`dsh-base`/`dsh-web-app`/`dsh-im-bundle`）均为 rc.4。安装/启动见 [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md)，业务工具迁移设计见 [`../docs/dsh-tool-migration.md`](../docs/dsh-tool-migration.md)。PoC 的端到端历史验证记录仍基于 rc.2；rc.4 已完成 `--version`、`--dump-config`、77 个单测与 Web 启动验证。
 
 Minimal Mattermost platform plugin for the **DSH 0.3.0-rc.4** IM runtime. It keeps the Mattermost side thin:
 a Satori `Adapter` for Mattermost REST/WebSocket, a connector registration for the Bots page, a small thread ->
@@ -130,20 +130,27 @@ The package imports the official DSH 0.3.0-rc.4 runtime packages:
 
 ```bash
 cd /path/to/dept-platform
-tools/setup-dsh-runtime.sh          # Node v24.22.3 + @deepseek-ai/dsh@0.3.0-rc.4 + dsh-im-bundle@0.3.0-rc.4
+tools/setup-dsh-runtime.sh          # Node v24.22.3 + @deepseek-ai/dsh@0.3.0-rc.4 + dsh-im-bundle@0.3.0-rc.4 (from committed npm lock)
 cd dsh-mattermost
 node scripts/link-runtime.mjs       # validates the rc.4 dependency set and symlinks node_modules
 # equivalent to: npm run runtime:link
-node --test                         # 71 tests
+node --test                         # 77 tests
 ```
 
 The runtime root defaults to `$HOME/.local/share/dsh-runtime` and can be overridden with `DSH_RUNTIME_ROOT`.
 `link-runtime.mjs` no longer extracts `app.asar`; it fails unless the runtime has the pinned rc.4 dependency matrix.
 `node_modules` is ignored by `.gitignore`.
+`tools/setup-dsh-runtime.sh` installs with `npm ci` from the committed [`tools/dsh-runtime/package-lock.json`](../tools/dsh-runtime/package-lock.json)
+and verifies [`tools/check-dsh-runtime.mjs`](../tools/check-dsh-runtime.mjs) against [`tools/runtime.lock.json`](../tools/runtime.lock.json)
+(Node version, 14 top-level/key `@deepseek-ai/*` versions + integrity, npm lock SHA); `tools/dsh` runs the same check before
+every launch. Version environment overrides are rejected; reinstall with `tools/setup-dsh-runtime.sh --force`.
 
 Do **not** use the PATH `dsh` (0.1.5-rc.1). Use the repository launcher `tools/dsh` (pinned Node 24.22.3 +
 @deepseek-ai/dsh 0.3.0-rc.4). `tools/dsh030` (desktop app.asar rc.2) is historical and not in this repo; see
 [`../docs/dsh-0.3.0-launch.md`](../docs/dsh-0.3.0-launch.md) and [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md).
+`tools/dsh` refuses the production `DSH_HOME=/home/industai/.dsh` after realpath normalization (so `/home/industai/.dsh/`,
+`/home/industai/./.dsh`, relative `./.dsh` and symlinks resolving there are refused too); `--version`/`--help` do not
+read a profile and remain allowed.
 
 ## Build an isolated DSH profile (does not touch existing profiles)
 
@@ -353,14 +360,20 @@ The suite uses `node:test` and needs no network or Mattermost instance:
 - `test/bridge-client.test.js` — JSON protocol, environment allow-list (no Mattermost token/DSH_HOME/LLM keys),
   declared errors, malformed/non-zero output, timeout, abort, output limit and missing runtime.
 - `test/identity.test.js` — anchored `<im-trigger>` parsing, claimed-turn tracking (A/B queue race does not use
-  `sessions.trigger`), turn/end and dispose cleanup, non-hosted/sub-agent/missing-header fail-closed, write-user list.
+  `sessions.trigger`), turn/end and dispose cleanup, non-hosted/sub-agent/missing-header fail-closed, write-user list;
+  same-turn different-user claims mark the turn `ambiguous` and deny writes until turn end (L2 `steer` fail-closed).
 - `test/business-tools.test.js` — tool registration/allow-list, code range validation and bridge passthrough,
   `execute_python` artifact containment/cleanup/validation, `read_attachment` chat-scoped path boundary and size limits.
 - `test/business-tools.integration.test.js` — real Python bridge + temporary git mirror + staged text attachment
   end-to-end (requires `git` and the Python requirements; skipped only if the binaries are absent).
 - `test/device-tools.test.js` — deploy_1 registration/allow-list, read dispatch and argument validation, per-turn
   user authorization for both write tools (`dry_run=true` included), unauthorized/missing actor/non-hosted/sub-agent/
-  empty writeUsers denial without bridge calls, actor forwarding, trial arguments and single-call error mapping.
+  empty writeUsers denial without bridge calls, actor forwarding, trial arguments and single-call error mapping;
+  steer same-turn A/B claims deny both users until turn end, then a new turn authorizes normally.
+- `test/dsh-home-guard.test.js` — executable L1 check: `tools/dsh` refuses `/home/industai/.dsh` with trailing slash,
+  `.`/`..` segments, relative `./.dsh` and a symlink resolving there, while an isolated home still works.
+- `test/runtime-lock.test.js` — L3 checks: committed runtime lock matches the npm lock/package.json/key package
+  integrity; `tools/dsh` refuses a tampered runtime tree; setup rejects version env overrides.
 
 The Python bridge tests use `unittest`:
 
@@ -379,7 +392,8 @@ Run in `/tmp/dsh-mm-rc4/home` (isolated `DSH_HOME`; production `~/.dsh` untouche
 - `tools/dsh --profile mattermost-poc --dump-config` → exit 0, **1558 lines** (t13/t14 add `mc-business-tools` and deploy_1 tools), empty stderr; contains
   `im-http`, `im-core`, `im-markdown`, `im`, `im-session-commands`, `im-connector`, `im-connector-mattermost`,
   `mattermost-router`, `preset-mattermost`, `mc-business-tools` and all 18 business tools in `restrict.allow`.
-- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **71 tests / 71 pass / 0 fail**（含 F3 output-schema 契约与 F4 拒绝审计测试）。
+- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **77 tests / 77 pass / 0 fail**（含 F3/F4、L1 DSH_HOME 防护、L2 steer 歧义、L3 runtime lock 测试）。
+- 运行时锁定：`tools/setup-dsh-runtime.sh` 从 `tools/dsh-runtime/package-lock.json` 用 `npm ci` 安装；`tools/check-dsh-runtime.mjs` 校验 Node 版本、14 个关键 `@deepseek-ai/*` 包版本/integrity 与 npm lock SHA；`tools/dsh` 每次启动前执行该检查。
 - Python bridge tests: `python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'` → **13 tests / OK**
   (includes deploy_1 dispatch, actor double-check, `dry_run`, protected fields and conflict mapping);
   existing `test_device_access.py` 7/7 still passes.
@@ -421,9 +435,11 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
    without it can only cover admission, storage, session creation and (with a mock/test fixture) outbound calls.
 2. **Runtime install is external**: this branch does **not** commit `node_modules` or a Node binary. Run
    `tools/setup-dsh-runtime.sh` once (outside the repo, default `$HOME/.local/share/dsh-runtime`), then
-   `cd dsh-mattermost && node scripts/link-runtime.mjs`. The script validates the pinned rc.4 dependency matrix and
-   refuses a mismatched runtime. The old desktop app.asar extraction path (`tools/dsh030`, `/tmp/dsh-runtime`) is
-   historical only and must not be used for final acceptance.
+   `cd dsh-mattermost && node scripts/link-runtime.mjs`. Setup installs with `npm ci` from the committed
+   `tools/dsh-runtime/package-lock.json` and verifies `tools/runtime.lock.json`; use `--force` to reinstall (versions and
+   version env overrides are pinned by the lock). `tools/dsh` checks the runtime on every launch and refuses a
+   mismatched tree. The old desktop app.asar extraction path (`tools/dsh030`, `/tmp/dsh-runtime`) is historical only and
+   must not be used for final acceptance.
 3. **Links are dropped**: the PoC guard rejects every `<a>`/Markdown link whose target is not a file inside `outbox/`.
    The persona prompt instructs the model to cite KB paths as plain text and never write Markdown links/images; if a
    model ignores this, the whole publication is dropped (the tool result reports `failed/dropped`).
@@ -457,8 +473,9 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
     a general Python executor. `execute_python` additionally needs Docker (`SUPERAGENT_CODE_SANDBOX=1` + sandbox image).
 14. **Write authorization is turn-scoped**: `deploy1_update_model` / `deploy1_trial_model` (including `dry_run=true`)
     authorize using the Mattermost user of the currently claimed turn from `<im-trigger>` + `agent/inbox/claimed`.
-    The default `followup` mode keeps turns separate; if the profile switches to `steer`, a later user's message may
-    be claimed into a running turn and become the active actor (documented design boundary; keep `followup` for
+    The default `followup` mode keeps turns separate. `steer` is supported only fail-closed: if two different
+    Mattermost users are claimed into the same turn, the turn is marked `ambiguous` and **all** write tools return
+    `unauthorized` for both users until that turn ends; a fresh turn starts clean (recommended: keep `followup` for
     multi-user groups). Missing header/actor, non-hosted sessions, sub-agents and empty `writeUsers` are denied.
     Audit currently goes to the DSH logger (tool/user/model/dry_run/code/backup only, no change values/tokens); there is
     no separate persistent audit file yet — production should ship logs or add an audit sink. Real write/trial E2E is

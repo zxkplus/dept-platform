@@ -1,0 +1,9 @@
+{
+  "name": "dsh-mattermost-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-im-bundle": "0.3.0-rc.4"
+  }
+}
