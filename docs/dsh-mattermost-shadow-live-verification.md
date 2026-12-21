@@ -147,3 +147,75 @@ deploy/dsh-mattermost/scripts/env-check.sh --env-file .../config/runtime.env --h
 
 - **F1（模型路由，t27 修复）**：`deploy/dsh-mattermost/profile/cordis.patch.yml` 现在安装 `llm-pi-ai-qwen-token-plan-cn` provider 行（路由 `qwen-token-plan-cn` / model `deepseek-v4.1-flash-1214`，旧 bot 的 Aliyun Token Plan endpoint，key env `QWEN_TOKEN_PLAN_CN_API_KEY`）；`runtime.env.example` 默认改为该 qwen 路由，DeepSeek 仅保留为可选 fallback 并标注 t25 观察到的 402/QUOTA 风险；`prepare-profile.sh` 在默认空 profile patch 时自动安装该模板；`env-check.sh` 按当前 provider 检查对应 key。runbook §3.3/§6.3/§11.1 已要求 **shadow 与 production 同路由**、新线程真实 completion 冒烟，并写明既有 session composition 创建时固定、换 provider 只影响新会话。**同路由 shadow 真实冒烟由 t28（verifier）复测。**
 - **F3（证据计数澄清）**：T3 的 `search_code {"query":"def main"}` 返回 `count=12` 是工具默认 `max_results=12` 的**截断数**；仓库实际 `def main` 匹配为 **32 条**（t26 独立核验）。T3 仍通过，12 不应被读作总数。
+
+## 13. t28：同路由 shadow 真实 completion 冒烟（c8642b0，F1 复测）
+
+- **状态**: **通过**（HEAD `c8642b0`；未触生产服务/bot/profile/模型；未执行真实保存/试算）
+- **时间**: 2026-12-21 22:43–22:50 CST
+- **被验证变化**: t27/F1 — `deploy/dsh-mattermost/profile/cordis.patch.yml` 新增 `llm-pi-ai-qwen-token-plan-cn` provider 行；`runtime.env.example` 默认 qwen 路由；`prepare-profile.sh` 对空 profile patch 自动安装 qwen+audit 模板。
+- **环境**:
+  - shadow home：`/tmp/dsh-shadow-t28/home`（隔离；`config/runtime.env` 600、workspace/logs/tmp 均在 home 内；已删除）
+  - 端口：127.0.0.1:3193；`tools/dsh` 0.3.0-rc.4 / Node v24.22.3；`DSH_HOME=/tmp/dsh-shadow-t28/home`
+  - **命名说明**：t25 曾用 `super-agent-shadow` / `dsh-shadow`，Mattermost 软删除后用户名/频道名仍被保留（`/api/v4/bots` 仍列出已删 bot、新建同名返回 `exists`），故 t28 使用独立 `super-agent-shadow-t28`（user id `apdx1pc9pjgwix3apuh5z9ykno`）与私有频道 `dsh-shadow-t28`（id `k7ak43fxnpryuee5jbc6ino6ma`，type P）、临时用户 `dsh-shadow-a-t28`（id `uxsxhw44abn4bfehn9acjzmxch`）。均为独立资源，非生产 bot/token。
+  - runtime.env：600，**只有** `QWEN_TOKEN_PLAN_CN_API_KEY=<真实>` 一个 active 模型 key（`DEEPSEEK_API_KEY=` 未启用/被注释）；`SUPERAGENT_WRITE_USERS=` 空；`DSH_MATTERMOST_PROVIDER=qwen-token-plan-cn`、`DSH_MATTERMOST_MODEL=deepseek-v4.1-flash-1214`；DEPLOY1/KB/CODE 只读；audit sink 路径在 shadow home。
+  - bot 记录：仅用 `/tmp` 的 fixture bundle（`@local/mm-shadow-fixture`）调 `ctx.imConnector.create` 写入 shadow home；未创建生产 bot 记录。
+
+### 13.1 准备与组合（第 1 项）
+
+```text
+deploy/dsh-mattermost/scripts/prepare-profile.sh --home /tmp/dsh-shadow-t28/home
+# exit 0；stderr 0；日志：installed production profile patch template (qwen provider + audit sink)
+#             profile=mattermost-prod verified (--dump-config ok)
+# 安装的 patch 含 llm-pi-ai-qwen-token-plan-cn（provider=qwen-token-plan-cn、
+#   apiKeyEnv=QWEN_TOKEN_PLAN_CN_API_KEY、api=openai-completions、
+#   baseURL=https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1、
+#   model=deepseek-v4.1-flash-1214, 1M/384k, text+image）与 audit-exporter
+tools/dsh plugin --profile mattermost-prod add link:/tmp/dsh-shadow-t28/mm-fixture
+tools/dsh --profile mattermost-prod --dump-config   # env 载入
+# exit 0；1585 行；stderr 0 字节
+# 含 im-connector-mattermost(1464)/mattermost-router(1468)/preset-mattermost(1510)/
+#    mc-business-tools(1544)/mm-shadow-fixture(1560)/llm-pi-ai-qwen-token-plan-cn(1565)/audit-exporter(1581)
+# preset 行：provider: !!js process.env.DSH_MATTERMOST_PROVIDER ?? 'deepseek-official'
+#            model:    !!js process.env.DSH_MATTERMOST_MODEL ?? 'deepseek-flash'
+deploy/dsh-mattermost/scripts/env-check.sh --env-file .../runtime.env --home .../home
+# exit 0；[ ok ] QWEN_TOKEN_PLAN_CN_API_KEY is set (redacted)；env-check: all checks passed
+```
+
+- 真实 key 只在 shadow `runtime.env`（600）与进程环境；扫描 profile/dump/两份 dsh 日志：**0 命中**该 key。
+- 启动：`[mm-shadow-fixture] created bot bot-eb8aff99ecdc {"kind":"running","status":2}`；`dsh web: http://127.0.0.1:3193/?token=<redacted>`；`healthcheck.sh --port 3193` → `ok (http=401)`。
+
+### 13.2 真实 completion（第 2 项）
+
+- 新顶层线程（A）：`@super-agent-shadow-t28 你好，请用一句话确认你是谁，并说明这个平台怎么用。`（post `hqxkqfqyw7g7teu7q5q8kxtdfh`）
+  - 回复 `rqkapyr93jfqdx1pokk7kixjpw`：`root_id=hqxk...`；内容为知识库来源的“工业事业部部门 Super-agent … 只读 dept-kb … @ 提问 … 带来源引用”说明。
+  - 新 session `im-4a820e21fe549a6939ab94bafec71ffe`；`request/header` 的 config 明确为 `{'provider': 'qwen-token-plan-cn', 'model': 'deepseek-v4.1-flash-1214', 'maxTokens': 384000}`；session 日志中 `qwen-token-plan-cn`/`deepseek-v4.1-flash-1214` 各出现 14 次（非 deepseek-official/deepseek-flash）。
+  - `dsh.log`/`dsh2.log` 扫描 `402|QUOTA|Insufficient Balance|MISSING_CREDENTIAL|UNKNOWN_MODEL` → **无**；真实 completion 成功，无 402/QUOTA。
+
+### 13.3 同线程续聊 + 重启恢复（第 3 项）
+
+- 同线程续聊（T2）：post `53o4bpugebrm3dbqgnxgi4fkoy`（root `hqxk...`）→ 回复 `cakpbpsetpd9pdy87a6hiaos1y`，`root_id=hqxk...`；回答“团队「工业事业部」下的试点频道「轮廓仪二代设计开发」”；复用 session `im-4a82...`（同 root 同一 session）。
+- 重启恢复（T3）：停止 DSH（SIGTERM，确认退出）→ 同一 `/tmp/dsh-shadow-t28/home` 重启；日志 `[mm-shadow-fixture] existing bot bot-eb8aff99ecdc {"kind":"unavailable"}` 后恢复上线。
+  - 同线程 post `ydwsbi8axbykpb5nkx6q1em66c` → 回复 `efnewiyg9ig5jn8mgbru315bwe`：复述“工业事业部部门 Super-agent、只读 dept-kb、在「轮廓仪二代设计开发」@ 提问…”。
+  - `same session: True im-4a820e21fe549a6939ab94bafec71ffe`；sessions 1→1；messages 4→6；seq 1..6 唯一、无重复；重启后日志亦无 402/QUOTA。
+
+### 13.4 与老 bot 路由一致性（第 4 项）
+
+| 项 | 老 bot（`.llm.env`，非秘密值） | shadow profile / env | 一致 |
+|---|---|---|---|
+| baseURL | `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` | 同 URL（patch `llm-pi-ai-qwen-token-plan-cn`） | ✅ |
+| model | `deepseek-v4.1-flash-1214` | `DSH_MATTERMOST_MODEL=deepseek-v4.1-flash-1214` + provider 行 | ✅ |
+| provider/route | 旧 bot OpenAI-compatible route | `qwen-token-plan-cn`（DSH catalog route，显式覆盖 baseURL/model） | ✅（同 endpoint） |
+| key | `.llm.env LLM_API_KEY` | `QWEN_TOKEN_PLAN_CN_API_KEY`（临时 600 env） | ✅（内存比较相等，未打印） |
+
+- key 仅临时 600 env（`config/runtime.env`）；profile patch/dump 只引用 env 名；日志/storages 扫描 bot token、生产 bot token、Qwen key → **0 命中**。
+
+### 13.5 生产边界与清理（第 5/6 项）
+
+- 未调用任何 `deploy1_update_model`/`deploy1_trial_model`（写用户空）；只读 GET 复核：模型仍 `银质习酒` rev 87、measurement projects 仍 20；未执行真实保存/试算。
+- shadow bot 频道：与 admin 的 DM、`dsh-shadow-t28`、团队默认 `off-topic`/`town-square`；**不在生产频道**（生产频道成员核对 `shadow_in_prod_channel: False`）。`dept-superagent.service` 全程 `active`；无生产 `/home/industai/.local/share/dsh-mattermost` 或 `~/.config/dsh-mattermost` 目录；未安装任何 unit、未改生产 desktop profile/service。
+- 清理：停止 shadow DSH；admin API 删除 `super-agent-shadow-t28`（user delete 200）、`dsh-shadow-a-t28`（200）、`dsh-shadow-t28` 频道（200）；删除 `/tmp/dsh-shadow-t28`（含 runtime.env key、bot token、fixture、日志/会话）与临时 admin 文件。无残留 DSH 进程/沙箱容器；`git status --short` 仅本文件修改。
+- **观察（Mattermost 软删除语义）**：user delete 返回 200 且 `delete_at` 已设置，但 `/api/v4/bots` 仍列出已删 bot，用户名/频道名仍被占用（t25 的 `super-agent-shadow`/`dsh-shadow` 即因此无法复用）。后续 shadow 复测应使用唯一后缀；这属于 Mattermost 软删除行为，不是 DSH adapter 缺陷。
+
+### 13.6 结论
+
+**t28 通过（HEAD c8642b0）**：更新后的 deploy 模板在隔离 shadow home 自动安装 qwen provider + audit-exporter；`--dump-config` 1585 行/stderr 0；真实 completion 在新线程成功（session config 明确 `qwen-token-plan-cn/deepseek-v4.1-flash-1214`，无 402/QUOTA）；同线程续聊与重启后同线程恢复均成功且 session 不变、seq 无重复；baseURL/model/provider/key 与旧 bot 路由一致，key 仅临时 600 env；未触生产服务/bot/profile/模型，未执行保存；shadow 资源与 `/tmp` 已清理，无新阻塞缺陷。
