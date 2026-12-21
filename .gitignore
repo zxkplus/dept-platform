@@ -10,6 +10,8 @@ logs/
 __pycache__/
 .venv/
 node_modules/
+# DSH Mattermost PoC staged inbound files / local runtime artifacts
+dsh-mattermost/workspace/.dsh/
 .bot.env
 .llm.env
 bot/.env

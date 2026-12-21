@@ -1,0 +1,9 @@
+# Local runtime link (rebuild with scripts/link-runtime.mjs; never commit dependencies)
+node_modules
+
+# Staged inbound attachments created by im_read_file during PoC runs
+workspace/.dsh/
+
+# Logs and editor/OS noise
+*.log
+.DS_Store

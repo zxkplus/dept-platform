@@ -1,0 +1,36 @@
+{
+  "name": "@local/dsh-mattermost",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal Mattermost platform plugin PoC for the DSH IM runtime (Satori adapter, connector registration, thread router and read-only dept-kb tools).",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./connector": "./src/connector.js",
+    "./router": "./src/router.js",
+    "./kb-tools": "./src/kb-tools.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test",
+    "runtime:link": "node scripts/link-runtime.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/cordis-plugin-http": "~1.6.1",
+    "@deepseek-ai/cordis-plugin-im-core": "~5.0.1",
+    "@deepseek-ai/cordis-plugin-im-markdown": "~4.0.1",
+    "@deepseek-ai/satori-element": "~4.0.1",
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "@deepseek-ai/dsh-im": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-im-connector": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2"
+  }
+}
