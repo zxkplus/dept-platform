@@ -22,6 +22,7 @@ verification checklist are in:
 | `scripts/env-check.sh` | Validate env file perms/required names/paths/runtime without printing secrets |
 | `scripts/healthcheck.sh` | Check systemd unit + local DSH web listener (200/401 alive) |
 | `scripts/backup.sh` | Tar DSH_HOME state (excluding reproducible node_modules) to a 600 archive + sha256 |
+| `scripts/restore.sh` | Restore a backup into a new/empty target, rebuild profile node_modules, and strictly validate `--dump-config` (stderr empty + key rows; F5) |
 
 ## Safety boundaries
 
@@ -36,3 +37,8 @@ verification checklist are in:
   profile patch and verify a line appears in `audit.jsonl`.
 - L4: no device API exists to delete/archive the three trial projects; do not use the model
   delete endpoint. See runbook §7.
+- **F5 restore warning**: backups exclude `profiles/*/node_modules`. After extracting a backup,
+  run `tools/dsh plugin --profile mattermost-prod install` before starting anything; then require
+  `--dump-config` stderr to be empty and Mattermost rows present. Exit 0 alone is not sufficient
+  because a missing local bundle is skipped with a warning. `restore.sh` performs both checks;
+  see runbook §8.2/§11.5.

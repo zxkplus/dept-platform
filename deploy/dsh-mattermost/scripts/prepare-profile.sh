@@ -99,6 +99,15 @@ add_bundle_if_missing() {
 add_bundle_if_missing "@deepseek-ai/dsh-im-bundle@$IM_BUNDLE_VERSION" '"@deepseek-ai/dsh-im-bundle"'
 add_bundle_if_missing "link:$REPO_ROOT/dsh-mattermost" '"@local/dsh-mattermost"'
 
+# A profile restored from a backup has package.json/pnpm-lock.yaml but no
+# node_modules (backup.sh excludes it). Rebuild from the lock before validation;
+# without this, --dump-config can exit 0 while silently skipping the local bundle.
+if [ ! -d "$PROFILE_DIR/node_modules" ]; then
+  echo "prepare-profile: profile node_modules missing; installing from pnpm-lock.yaml..."
+  DSH_HOME="$HOME_REAL" DSH_RUNTIME_ROOT="$RUNTIME_ROOT" \
+    "$REPO_ROOT/tools/dsh" plugin --profile "$PROFILE" install
+fi
+
 if ! grep -q 'audit-exporter' "$PROFILE_DIR/cordis.patch.yml" 2>/dev/null; then
   if [ -f "$PROFILE_DIR/cordis.patch.yml" ]; then
     cp "$PROFILE_TEMPLATE_DIR/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml.prod-template"
@@ -114,8 +123,9 @@ dump="$(DSH_HOME="$HOME_REAL" DSH_RUNTIME_ROOT="$RUNTIME_ROOT" \
   exit 1
 }
 if [ -s /tmp/dsh-prepare-profile.err ]; then
-  echo "prepare-profile: --dump-config wrote warnings to stderr:" >&2
+  echo "prepare-profile: --dump-config wrote warnings to stderr; refusing to continue:" >&2
   cat /tmp/dsh-prepare-profile.err >&2
+  exit 1
 fi
 for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools; do
   if ! printf '%s\n' "$dump" | grep -q -- "- id: $id"; then

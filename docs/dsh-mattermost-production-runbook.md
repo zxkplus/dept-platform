@@ -245,7 +245,7 @@ systemctl --user daemon-reload
 
 1. `systemctl --user stop dsh-mattermost.service`；`systemctl --user disable dsh-mattermost.service`；确认无 DSH 进程/端口 3090 监听（`ss -ltnp`）。若有 shadow 服务同时运行，保持其隔离，不影响生产。
 2. `systemctl --user enable --now dept-superagent.service`；确认旧 bot 进程在线并能在生产频道回复（发一条测试 @）；旧 bot 继续使用原 `.bot.env`/`.llm.env`。
-3. 保留 DSH 生产 home 做取证/后续恢复（不要删除）；若 DSH 存储损坏需恢复，按 §8 从备份还原到新目录验证后再决定；不要在旧 bot 运行时启动 DSH 生产服务（防止双答）。
+3. 保留 DSH 生产 home 做取证/后续恢复（不要删除）；若 DSH 存储损坏需恢复，按 §8 从备份还原到新目录验证后再决定；恢复时**必须**先 `tools/dsh plugin --profile mattermost-prod install` 重建 node_modules，再检查 `--dump-config` stderr 为空且关键行存在（F5；不要只看 exit 0），见 §8.2；不要在旧 bot 运行时启动 DSH 生产服务（防止双答）。
 4. 若切流期间执行过 deploy_1 写/试算：写操作有 `expected_revision`/备份；检查 `model-backups`、审计记录；试算工程见 §7；**不要**删除模型（`DELETE /machine-mvp/models/{id}` 仅模型 API 存在，禁止用于回滚/清理）。
 5. 记录回滚原因、时间、消息差异（DSH 期间产生的会话在 DSH 存储，旧 bot 不会看到）；如需重新切流，从 §6.3 重新预检。
 
@@ -292,7 +292,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X DELETE "$BASE/measurement-projects/
 
 必须备份（在 `$DSH_HOME`）：
 
-- `profiles/mattermost-prod/` 的 `package.json`、`cordis.yml`、`cordis.patch.yml`（`node_modules` 可不备份，可由 `prepare-profile.sh` 重建/重链）
+- `profiles/mattermost-prod/` 的 `package.json`、`cordis.yml`、`cordis.patch.yml`、`pnpm-lock.yaml`（`node_modules` 不备份；恢复时**必须**先执行 `tools/dsh plugin --profile mattermost-prod install` 从 lock 重建，见 §8.2。缺 `node_modules` 时直接 `--dump-config` 可能 exit 0 但 stderr 警告跳过 `@local/dsh-mattermost`、缺 Mattermost 行——必须同时检查 stderr 与关键行）
 - `.credentials.yaml`、`storages/`（`im_sessions` / `im_messages` / `im_connector` 等）、`sessions/`、`attachments/`
 - `workspace/` 中的业务文件仅在需要保留 outbox 产物时另行备份；`workspace/.dsh` 入站临时文件通常可丢
 - 另存：`~/.config/dsh-mattermost/runtime.env`（**秘密**；单独加密/权限 600，备份同样 600）、旧 bot `.bot.env`/`.llm.env`（回滚用，保持 600）、`~/.local/share/superagent/model-backups`（deploy_1 写备份，按需）
@@ -307,7 +307,7 @@ deploy/dsh-mattermost/scripts/backup.sh
 
 ### 8.2 恢复步骤
 
-只在服务停止时恢复：
+只在服务停止时恢复。**F5 关键点**：`backup.sh` 排除了 `profiles/*/node_modules`，所以解压后必须先用 `tools/dsh plugin ... install` 重建依赖，再做严格的 `--dump-config` 校验（exit 0、**stderr 为空**、关键行存在，三者同时满足）；只看 exit 0 可能把“缺 Mattermost 插件的 home”当成恢复成功。
 
 ```bash
 # 1) 停服务并确认
@@ -320,12 +320,39 @@ mkdir -p /home/industai/.local/share/dsh-mattermost/home && chmod 700 ...
 sha256sum -c <backup>.tar.gz.sha256
 tar -C /home/industai/.local/share/dsh-mattermost/home -xzf <backup>.tar.gz
 chmod 700 /home/industai/.local/share/dsh-mattermost/home
-# 4) 恢复 profile node_modules/本地包链接（不覆盖 profile 配置）
+
+# 4) 重建 profile 依赖（备份不含 node_modules；pnpm-lock.yaml 已随备份恢复）
+#    tools/dsh plugin ... install 转发为 profile 目录下的 pnpm install：
+#    - pnpm store 已缓存 lock 中全部包时无需网络；store 缺包则需要 registry 网络。
+#    - 要强制离线，可把 install 改为 `install --offline`（store 不全时直接失败）；或另行
+#      准备完整的 pnpm store / 备份 node_modules（默认不这样做，体积大/含硬链接）。
 cd /home/industai/workspace/dept-platform
-DSH_HOME=/home/industai/.local/share/dsh-mattermost/home tools/dsh --profile mattermost-prod --dump-config >/dev/null
-# 5) 如 bot 凭据记录丢失/损坏：旧 .bot.env 仍保留 token，可在停旧 bot 的前提下用 Bots 页面重建记录；
+DSH_HOME=/home/industai/.local/share/dsh-mattermost/home \
+  tools/dsh plugin --profile mattermost-prod install
+
+# 5) 严格校验：exit code + stderr 为空 + 关键行缺一不可（不能只看 exit 0）
+dump=/tmp/mm-prod-dump.yml; err=/tmp/mm-prod-dump.err
+DSH_HOME=/home/industai/.local/share/dsh-mattermost/home \
+  tools/dsh --profile mattermost-prod --dump-config >"$dump" 2>"$err" \
+  || { echo 'dump-config failed' >&2; cat "$err" >&2; exit 1; }
+test ! -s "$err" || { echo 'dump-config wrote stderr (e.g. skipped bundle)' >&2; cat "$err" >&2; exit 1; }
+for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools audit-exporter; do
+  grep -q -- "- id: $id" "$dump" || { echo "missing required row: $id" >&2; exit 1; }
+done
+
+# 6) 如 bot 凭据记录丢失/损坏：旧 .bot.env 仍保留 token，可在停旧 bot 的前提下用 Bots 页面重建记录；
 #    不要恢复旧 bot 服务与 DSH 生产服务同时运行。
-# 6) 启动服务并验证（§11）
+# 7) 启动服务并验证（§11）
+```
+
+也可以用 `deploy/dsh-mattermost/scripts/restore.sh` 把同一流程自动化到**新的空目标目录**（不停止/启动服务、不覆盖生产 desktop home；脚本会校验 sha256、运行 `plugin install`、要求 dump stderr 为空且 5 个关键行存在）：
+
+```bash
+cd /home/industai/workspace/dept-platform
+deploy/dsh-mattermost/scripts/restore.sh \
+  --backup /home/industai/.local/share/dsh-mattermost/backups/dsh-mattermost-home-<ts>.tar.gz \
+  --target /home/industai/.local/share/dsh-mattermost/home.restored-$(date +%Y%m%d-%H%M%S)
+# 可选 --offline 要求 pnpm store 完整；成功后按维护窗口把目标目录换入，再启动服务
 ```
 
 - 若仅恢复部分数据（例如损坏的 storage），优先整体恢复 `home`；不要混合新旧 `im_sessions`/`sessions` 造成 session 分叉。
@@ -394,6 +421,13 @@ DSH_HOME=/home/industai/.local/share/dsh-mattermost/home tools/dsh --profile mat
 - [ ] 备份 cron/手动执行成功；存储/会话日志增长在磁盘预算内（`du -sh ~/.local/share/dsh-mattermost`）；
 - [ ] 用户体验反馈（回复延迟、线程行为、缺失进度/流式）已记录，作为 P2/P4 输入。
 
+### 11.5 备份恢复 / 回滚前验证（F5）
+
+- [ ] 在**隔离目标目录**解压备份后，先执行 `tools/dsh plugin --profile mattermost-prod install`（或使用 `deploy/dsh-mattermost/scripts/restore.sh`）；确认 pnpm store/网络条件满足（可 `--offline` 验证）。
+- [ ] `--dump-config` **exit 0、stderr 为空、包含** `im-connector-mattermost`、`mattermost-router`、`preset-mattermost`、`mc-business-tools`、`audit-exporter`；任一不满足都不得启动/换入生产（不能只看 exit 0）。
+- [ ] 若使用 `restore.sh` 的目标目录：`restore: OK`，且目标 home 在隔离环境启动后 `healthcheck.sh` ok。
+- [ ] 回滚步骤 §6.5 中如需恢复 DSH home，已按 §8.2 重建依赖并严格校验；旧 bot 与 DSH 不同时运行。
+
 ---
 
 ## 12. 已知限制与待决事项
@@ -417,3 +451,4 @@ DSH_HOME=/home/industai/.local/share/dsh-mattermost/home tools/dsh --profile mat
 - `env-check.sh --env-file /tmp/...`（含 runtime 锁校验）：exit 0，输出不含密钥值；`backup.sh --home /tmp/...`：生成 600 归档 + sha256；`systemd-analyze --user verify` 对三个 unit 模板 exit 0。
 - 基线回归：pinned Node 24.22.3 下 `dsh-mattermost` Node 单测 77/77；Python bridge 13/13。
 - 生产 `dept-superagent.service`、`~/.dsh`/desktop profile、生产 bot 与生产频道未改动；临时测试目录仅位于 `/tmp`；未创建 shadow/production bot，未安装 systemd/logrotate/审计 exporter 到生产配置。
+- **F5 修复复核（t22）**：在隔离临时 home 复现——仅解压备份（不含 `node_modules`）后 `--dump-config` 为 **exit 0 但 stderr 警告跳过 `@local/dsh-mattermost`、1468 行且缺 Mattermost 行**；执行 `tools/dsh plugin --profile mattermost-prod install` 后为 **exit 0、stderr 空、1564 行、关键行齐全**。`restore.sh`（普通与 `--offline`，目标为空目录）和 `prepare-profile.sh`（目标已有 profile 但无 `node_modules`）都会重建依赖并严格校验；恢复后的 home 在 `127.0.0.1:3198` 启动成功且 `healthcheck.sh` ok。§8.2、§11.5、§6.5 已补齐“install + stderr 为空 + 关键行”要求。
