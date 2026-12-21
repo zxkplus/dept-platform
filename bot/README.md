@@ -13,6 +13,19 @@ top level. The message @-mentions the new member and introduces the bot's
 usage, citation behavior, and current limits. Bot accounts are ignored, and
 each user is welcomed at most once per bot process.
 
+### Chat attachments
+
+When answering a mention, the bot reads attachments from the current post,
+the same thread, and recent posts in the allowed channel. It uses the Mattermost
+bot account and only downloads files from channels the bot is already a member
+of. Extracted text is added as numbered attachment sources labelled `[A1]`,
+`[A2]`, etc., and the final answer gets a `聊天附件` source section.
+
+Supported text extraction: PPTX, PDF, DOCX, XLSX, and plain text formats.
+Image attachments currently expose metadata only; OCR/vision is not enabled.
+Attachment parsing is bounded per file and per process, and parse failures do
+not block dept-kb answers.
+
 ### Visible progress and streaming
 
 For each accepted mention the bot posts one placeholder in the same channel (or

@@ -1,2 +1,7 @@
 requests>=2.31
 websocket-client>=1.6
+python-pptx>=1.0
+pypdf>=5
+python-docx>=1.1
+openpyxl>=3.1
+Pillow>=10
