@@ -1,6 +1,6 @@
 # @local/dsh-mattermost — Mattermost platform plugin PoC
 
-> **运行时（t12 更新）**：本目录由 PoC 工作区导入 `dept-platform` 分支 `feat/dsh-mattermost`；包内默认路径、文档与测试命令已改为本仓库的 `dept-platform/dsh-mattermost` 与 `../docs/`（不提交 `node_modules`、`workspace/.dsh` 或任何测试产物）。验收运行时已从桌面 AppImage 的 DSH 0.3.0-rc.2（历史包装器 `dsh030`，不在本仓库）切换到**官方 npm 包 `@deepseek-ai/dsh@0.3.0-rc.4` + 固定 Node.js v24.22.3**；`package.json` 的 peerDependencies 与 profile（`dsh-base`/`dsh-web-app`/`dsh-im-bundle`）均为 rc.4。安装/启动见 [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md)，业务工具迁移设计见 [`../docs/dsh-tool-migration.md`](../docs/dsh-tool-migration.md)。PoC 的端到端历史验证记录仍基于 rc.2；rc.4 已完成 `--version`、`--dump-config`、50 个单测与 Web 启动验证。
+> **运行时（t12 更新）**：本目录由 PoC 工作区导入 `dept-platform` 分支 `feat/dsh-mattermost`；包内默认路径、文档与测试命令已改为本仓库的 `dept-platform/dsh-mattermost` 与 `../docs/`（不提交 `node_modules`、`workspace/.dsh` 或任何测试产物）。验收运行时已从桌面 AppImage 的 DSH 0.3.0-rc.2（历史包装器 `dsh030`，不在本仓库）切换到**官方 npm 包 `@deepseek-ai/dsh@0.3.0-rc.4` + 固定 Node.js v24.22.3**；`package.json` 的 peerDependencies 与 profile（`dsh-base`/`dsh-web-app`/`dsh-im-bundle`）均为 rc.4。安装/启动见 [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md)，业务工具迁移设计见 [`../docs/dsh-tool-migration.md`](../docs/dsh-tool-migration.md)。PoC 的端到端历史验证记录仍基于 rc.2；rc.4 已完成 `--version`、`--dump-config`、71 个单测与 Web 启动验证。
 
 Minimal Mattermost platform plugin for the **DSH 0.3.0-rc.4** IM runtime. It keeps the Mattermost side thin:
 a Satori `Adapter` for Mattermost REST/WebSocket, a connector registration for the Bots page, a small thread ->

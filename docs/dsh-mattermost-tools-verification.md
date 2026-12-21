@@ -2,7 +2,7 @@
 
 - **状态**: **完成 — 通过**。F3（高，deploy1_get_run / deploy1_trial_model 输出 schema 校验失败）与 F4（低，拒绝审计丢失用户归因）已由 t17（commit `13f6a8f`）修复，verifier 重启加载后独立复测通过；其余项目全部通过。
 - **验证者**: verifier（独立于实现者；不修改实现代码）
-- **被验证对象**: `dept-platform` 分支 `feat/dsh-mattermost`，最终 HEAD `13f6a8f`（t11–t14 + t17 F3/F4 修复，未 push）；运行时 `tools/dsh` = 官方 `@deepseek-ai/dsh@0.3.0-rc.4` + Node `v24.22.3`
+- **被验证对象**: `dept-platform` 分支 `feat/dsh-mattermost`，验证时 HEAD `13f6a8f`（t11–t14 + t17 F3/F4 修复；之后仅文档提交与 push）；运行时 `tools/dsh` = 官方 `@deepseek-ai/dsh@0.3.0-rc.4` + Node `v24.22.3`
 - **时间**: 2026-12-21 18:17–18:33 CST
 - **范围**: 基线单测/Python 测试、rc.4 隔离运行、Mattermost 测试频道端到端（代码只读、execute_python 绘图发送、PDF/Office 附件抽取、deploy1 只读/试算/dry_run、按用户 actor 授权、排队竞态、注入、越界、日志无 token）。
 - **凭证纪律**: 模型 key 只经 DSH 进程环境注入（`DEEPSEEK_API_KEY` 从生产 credentials 读出仅置于进程 env，未写入任何文件/仓库）；测试 bot token、用户密码仅存 `/tmp/dsh-mm-verify`（700/600）；结束时清理。
