@@ -58,7 +58,33 @@ for name in DEPT_KB_DIR DEPT_CODE_DIR DEPLOY1_HOST DEPLOY1_USER DEPLOY1_HTTP_BAS
             DSH_MATTERMOST_REPO_DIR DSH_MATTERMOST_PYTHON DSH_MATTERMOST_CWD DSH_MATTERMOST_OUTBOX; do
   require_nonempty "$name"
 done
-if [ -n "${DEEPSEEK_API_KEY:-}" ]; then ok "DEEPSEEK_API_KEY is set (redacted)"; else fail "DEEPSEEK_API_KEY is empty or missing"; fi
+
+# Provider-aware key check (F1): the default production route is qwen-token-plan-cn.
+# env-check can only verify the named key is present; it cannot verify the balance
+# or the actual completion. Runbook §6.3/§11.1 require a real completion smoke.
+provider="${DSH_MATTERMOST_PROVIDER:-qwen-token-plan-cn}"
+model="${DSH_MATTERMOST_MODEL:-deepseek-v4.1-flash-1214}"
+case "$provider" in
+  qwen-token-plan-cn)
+    key_var="QWEN_TOKEN_PLAN_CN_API_KEY" ;;
+  deepseek-official)
+    key_var="DEEPSEEK_API_KEY" ;;
+  *)
+    key_var="" ;;
+esac
+ok "model route is $provider / $model"
+if [ -n "$key_var" ]; then
+  if [ -n "${!key_var:-}" ]; then
+    ok "$key_var is set (redacted)"
+  else
+    fail "$key_var is empty or missing for provider $provider"
+  fi
+  if [ "$provider" = "qwen-token-plan-cn" ] && [ -n "${DEEPSEEK_API_KEY:-}" ]; then
+    warn "DEEPSEEK_API_KEY is also set (optional fallback); t25 observed 402/QUOTA on the existing DeepSeek key"
+  fi
+else
+  warn "provider $provider has no env-check key mapping; verify its llm-pi-ai/provider row and apiKeyEnv manually"
+fi
 
 if [ -d "${DEPT_KB_DIR:-}" ] && [ -f "${DEPT_KB_DIR}/.dept-kb-root.json" ]; then
   ok "DEPT_KB_DIR has the .dept-kb-root.json marker"

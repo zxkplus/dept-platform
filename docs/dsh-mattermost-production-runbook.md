@@ -59,14 +59,14 @@ deploy/dsh-mattermost/scripts/prepare-profile.sh
 # 可选：--home /home/industai/.local/share/dsh-mattermost/home --profile mattermost-prod
 ```
 
-该脚本只做：创建 700 目录（home/workspace/outbox/logs/tmp/backups、`~/.config/dsh-mattermost`）、校验运行时版本、初始化 profile（`--from-default-profile web`）、按顺序添加 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.4` 与 `link:<repo>/dsh-mattermost`、`--dump-config` 校验关键行；**不创建 bot、不写密钥、不安装/启动 systemd**。首次运行后需手工把 `deploy/dsh-mattermost/profile/cordis.patch.yml` 合并到 `profiles/mattermost-prod/cordis.patch.yml`（见 §9 审计 sink）。
+该脚本只做：创建 700 目录（home/workspace/outbox/logs/tmp/backups、`~/.config/dsh-mattermost`）、校验运行时版本、初始化 profile（`--from-default-profile web`）、按顺序添加 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.4` 与 `link:<repo>/dsh-mattermost`、安装/校验生产 patch、`--dump-config` 校验关键行；**不创建 bot、不写密钥、不安装/启动 systemd**。若 profile patch 仍是默认空层（注释/空行/`[]`），脚本会自动安装 `deploy/dsh-mattermost/profile/cordis.patch.yml`（含 qwen provider 与审计 sink）；若已有自定义 patch，则把模板写到 `cordis.patch.yml.prod-template` 并在合并前使校验失败，**不会覆盖自定义配置**。
 自定义 `--home`（如 shadow home）时，workspace/outbox/logs/tmp/backups/config **全部派生在该 home 内**（config 默认 `<custom-home>/config`，可用 `--config-dir` 覆盖），不会再创建或 chmod 生产 `~/.config/dsh-mattermost`；临时 stderr 使用 `mktemp` 并在退出时清理。
 
 Profile 模板见 `deploy/dsh-mattermost/profile/`：
 
 - `package.json`：`dsh.profile.bundles` 顺序固定为 `dsh-base`、`dsh-web-app`、`dsh-im-bundle`、`@local/dsh-mattermost`（本地 bundle 必须在 im-bundle 之后）。
 - `cordis.yml`：空 `[]`。
-- `cordis.patch.yml`：仅插入独立审计 exporter 行（`audit-exporter`）；**不要**随意覆盖 bundle 行：DSH 的 patch 会替换目标行的整个 `config`，若覆盖 `mattermost-router`/`preset-mattermost`/`mc-business-tools` 必须完整重述其配置。
+- `cordis.patch.yml`：插入 qwen provider 行（`llm-pi-ai-qwen-token-plan-cn`，路由 `qwen-token-plan-cn` / `deepseek-v4.1-flash-1214`，`QWEN_TOKEN_PLAN_CN_API_KEY`）与独立审计 exporter 行（`audit-exporter`）；**不要**随意覆盖 bundle 行：DSH 的 patch 会替换目标行的整个 `config`，若覆盖 `mattermost-router`/`preset-mattermost`/`mc-business-tools` 必须完整重述其配置。
 - 生产路径/provider/model/writeUsers 通过环境变量（`runtime.env`）注入，bundle 默认值会自动读取（见 §3）。
 
 验证（只读）：
@@ -75,8 +75,8 @@ Profile 模板见 `deploy/dsh-mattermost/profile/`：
 export DSH_HOME=/home/industai/.local/share/dsh-mattermost/home
 tools/dsh --profile mattermost-prod --dump-config > /tmp/mm-prod-dump.yml 2> /tmp/mm-prod-dump.err
 # exit 0；stderr 为空；应含 im-* / im-connector-mattermost / mattermost-router / preset-mattermost /
-# mc-business-tools / audit-exporter
-grep -nE "id: (im-http|im-core|im-markdown|im$|im-connector|im-connector-mattermost|mattermost-router|preset-mattermost|mc-business-tools|audit-exporter)$" /tmp/mm-prod-dump.yml
+# mc-business-tools / llm-pi-ai-qwen-token-plan-cn / audit-exporter
+grep -nE "id: (im-http|im-core|im-markdown|im$|im-connector|im-connector-mattermost|mattermost-router|preset-mattermost|mc-business-tools|llm-pi-ai-qwen-token-plan-cn|audit-exporter)$" /tmp/mm-prod-dump.yml
 ```
 
 本地包测试/运行时 link：`cd dsh-mattermost && DSH_RUNTIME_ROOT=~/.local/share/dsh-runtime node scripts/link-runtime.mjs`（`prepare-profile.sh` 会调用；`node_modules` 不进仓库）。
@@ -95,9 +95,10 @@ grep -nE "id: (im-http|im-core|im-markdown|im$|im-connector|im-connector-matterm
 | `DEPLOY1_SSH_KEY` | 是（启用设备只读 SSH） | 路径（文件本身敏感） | `/home/industai/.ssh/id_ed25519`，文件 600 |
 | `DEPLOY1_BACKUP_DIR` | 建议 | 否 | `/home/industai/.local/share/superagent/model-backups`（与旧 bot 一致） |
 | `SUPERAGENT_WRITE_USERS` | 写功能必需 | 否 | 逗号分隔的 **Mattermost user id**；空 = 禁止所有 deploy_1 写/试算；插件与 bridge 同源双检 |
-| `DEEPSEEK_API_KEY` | 是（当前 provider） | **是** | 只放 `runtime.env`（600）或 systemd 凭据；不入仓库/日志/命令参数 |
+| `QWEN_TOKEN_PLAN_CN_API_KEY` | 是（默认生产路由） | **是** | 只放 `runtime.env`（600）或 systemd 凭据；不入仓库/日志/命令参数；对应 `llm-pi-ai-qwen-token-plan-cn` 的 `apiKeyEnv` |
+| `DEEPSEEK_API_KEY` | 否（可选 fallback） | **是** | 仅当切到 `deepseek-official` 时启用；既有 DeepSeek key 在 t25 实测 402 Insufficient Balance/QUOTA，未确认余额前**不要**使用；同样只放 600 env/凭据 |
 | `SUPERAGENT_CODE_SANDBOX` / `CODE_SANDBOX_IMAGE` / `CODE_SANDBOX_TIMEOUT` | 是（启用绘图） | 否 | `1` / `superagent-code-sandbox:latest` / `20`；Docker 镜像需已构建 |
-| `DSH_MATTERMOST_PROVIDER` / `DSH_MATTERMOST_MODEL` | 建议 | 否 | `deepseek-official` / `deepseek-flash`（或 profile 中已验证的 provider/model） |
+| `DSH_MATTERMOST_PROVIDER` / `DSH_MATTERMOST_MODEL` | 是 | 否 | 默认/生产/shadow 同路由：`qwen-token-plan-cn` / `deepseek-v4.1-flash-1214`；可选 fallback：`deepseek-official` / `deepseek-flash`（见 §3.3） |
 | `DSH_MATTERMOST_REPO_DIR` | 是 | 否 | `/home/industai/workspace/dept-platform`（bridge） |
 | `DSH_MATTERMOST_PYTHON` | 是 | 否 | `/home/industai/anaconda3/bin/python3`（含 requirements.txt 依赖） |
 | `DSH_MATTERMOST_CWD` / `DSH_MATTERMOST_OUTBOX` | 是 | 否 | `/home/industai/.local/share/dsh-mattermost/workspace` 及其 `outbox` |
@@ -113,20 +114,41 @@ install -d -m 700 /home/industai/.config/dsh-mattermost
 install -m 600 deploy/dsh-mattermost/runtime.env.example \
   /home/industai/.config/dsh-mattermost/runtime.env
 "${EDITOR:-vi}" /home/industai/.config/dsh-mattermost/runtime.env
-# 填 DEEPSEEK_API_KEY、SUPERAGENT_WRITE_USERS（Mattermost user id 列表）等；保存后确认 mode 仍为 600
+# 填 QWEN_TOKEN_PLAN_CN_API_KEY、SUPERAGENT_WRITE_USERS（Mattermost user id 列表）等；保存后确认 mode 仍为 600
+# DEEPSEEK_API_KEY 仅为可选 fallback（默认注释；见 §3.3）
 ```
 
 - 不直接复用旧 `.bot.env`/`.llm.env`：它们含 `MATTERMOST_BOT_TOKEN` 与旧 bot/LLM 变量；DSH 进程只需要上表变量。旧文件保持 600，用于旧 bot 回滚。
 - `MATTERMOST_BOT_TOKEN` 不进 DSH 环境文件；它只经 Bots 页面/受审 fixture 写入 DSH Connector 凭证库（`DSH_HOME/.credentials.yaml` + `im_connector` 存储）。
 - `SUPERAGENT_WRITE_USERS` 只写 Mattermost user id，不写用户名/显示名；标签、用户名、聊天文本都不能作为授权依据。Node 工具与 Python bridge 使用同一 list（bridge env 会转发规范化后的 `SUPERAGENT_WRITE_USERS`）。
-- `DEEPSEEK_API_KEY` 只在该 600 文件里；运行中由 DSH 读取，**不**进入 Python bridge（`bridge-client.js` 环境白名单不含它/不含 Mattermost token/DSH_HOME）。不要放在命令行参数、unit 文件、仓库或聊天中。
+- `QWEN_TOKEN_PLAN_CN_API_KEY`（默认生产路由）只在该 600 文件里；`DEEPSEEK_API_KEY` 仅在启用 fallback 时填写；两者都由 DSH 读取，**不**进入 Python bridge（`bridge-client.js` 环境白名单不含任一 key/不含 Mattermost token/DSH_HOME）。不要放在命令行参数、unit 文件、仓库或聊天中。
 - 可选更强方案：用 `systemd-creds encrypt`/`LoadCredential` 把 key 放到 `/run/credentials/...`，由 wrapper 读取后导出给 DSH；本期以 600 `EnvironmentFile` 为准，禁止把 `runtime.env` 交给系统日志/备份明文外传。
 - 权限检查/预检：
 
 ```bash
 deploy/dsh-mattermost/scripts/env-check.sh --network
-# 输出只含变量名/布尔/路径，不打印任何密钥值；exit 1 表示有阻塞项
+# 输出只含变量名/布尔/路径，不打印任何密钥值；按 DSH_MATTERMOST_PROVIDER 检查对应 key（默认 QWEN_TOKEN_PLAN_CN_API_KEY）；exit 1 表示有阻塞项
 ```
+
+### 3.3 模型路由、真实 completion 冒烟与 402/QUOTA（F1）
+
+**生产路由（shadow 必须相同）**：
+
+- 非秘密来源为旧 bot 的 `.llm.env`：base URL `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`，model `deepseek-v4.1-flash-1214`；key 只放 env，env 名为 `QWEN_TOKEN_PLAN_CN_API_KEY`（key 值绝不写入仓库）。
+- 路由行在 `deploy/dsh-mattermost/profile/cordis.patch.yml`：`llm-pi-ai-qwen-token-plan-cn`（`@deepseek-ai/dsh-llm-pi-ai/provider`），`provider: qwen-token-plan-cn`、`apiKeyEnv: QWEN_TOKEN_PLAN_CN_API_KEY`、`api: openai-completions`、上述 `baseURL` 与 model `deepseek-v4.1-flash-1214`。DSH 0.3.0-rc.4 的 pi-ai catalog 自带 `qwen-token-plan-cn` 路由，但其默认 endpoint 是 `token-plan.maas.qianwenaiapi.com` 且没有 1214 model id；因此这里用 home-patch 覆盖到旧 bot 的阿里云 endpoint，并显式声明 1214 模型（不能只改环境变量）。
+- `runtime.env` 设置：
+  - 默认/生产/shadow：`DSH_MATTERMOST_PROVIDER=qwen-token-plan-cn`、`DSH_MATTERMOST_MODEL=deepseek-v4.1-flash-1214`、`QWEN_TOKEN_PLAN_CN_API_KEY=<key>`。
+  - DeepSeek 仅作可选 fallback：`DSH_MATTERMOST_PROVIDER=deepseek-official`、`DSH_MATTERMOST_MODEL=deepseek-flash`、`DEEPSEEK_API_KEY=<funded key>`。**t25 实测现有 DeepSeek key 在 T1–T4 后返回 `402 Insufficient Balance (code QUOTA)`**；未确认余额前不要用此 fallback。
+- 因此 **shadow 与 production 必须使用同一个 `qwen-token-plan-cn/deepseek-v4.1-flash-1214` 路由**（同一 `runtime.env` 路由变量 + 同一 profile patch）；用 DeepSeek shadow 验收后直接切 qwen 生产不算同路由验收。
+
+**校验顺序（只做前两步不够）**：
+
+1. `--dump-config`：exit 0、stderr 为空，且包含 `llm-pi-ai-qwen-token-plan-cn`（以及 `audit-exporter` 等）；缺行/警告即失败。
+2. `env-check.sh --network`：按当前 provider 检查对应 key env 存在，并检查路径/运行时/沙箱。
+3. **真实 completion 冒烟**（shadow 与生产切流各自必做；env-check 不能证明余额/路由有效）：在目标路由下发起一个**新顶层线程**的简单提问（例如 `@super-agent-shadow 请只回复 ROUTE_OK；这是新会话冒烟`），必须有实际回复；同时检查 DSH 日志无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`。不能只凭 `--dump-config`/env-check/审计文件判断模型可用。生产切流冒烟见 §6.4 step 3；同路由 shadow 冒烟由 t28 执行。
+4. 失败处理：`402 Insufficient Balance` / `QUOTA` 表示当前 key 无余额或额度耗尽，模型不会给出回复；不要把它当作“网络抖动”或靠重启解决。应停止切流/回滚（§6.5），轮换有余额的 key 并重新做第 3 步，或改回有余额的（含 DeepSeek fallback，须先确认余额并接受 402 风险）。`MISSING_CREDENTIAL` 表示 key env 名称不匹配/未导出；`UNKNOWN_MODEL` 表示 provider/model id 与 profile 行不一致。
+
+**既有 session composition**：DSH 在会话创建时固定 provider/model；修改 `DSH_MATTERMOST_PROVIDER/MODEL` 或 profile 路由**只影响新建会话**，既有线程不会迁移。t25 中 T1 会话在切 qwen 前创建，重启后仍用 DeepSeek（随后 402）；恢复验证必须用切换后新建的 qwen 线程。切流/换 key/换 provider 后验收也请使用**新顶层线程**；不要用旧线程的失败/成功推断新路由，必要时在群里提示用户新开会话。
 
 ---
 
@@ -144,9 +166,9 @@ deploy/dsh-mattermost/scripts/env-check.sh --network
 - **禁止**在旧 `dept-superagent.service` 仍运行时用同一 bot token 启动 DSH 并创建/启用该 bot 记录：两个进程会同时收到 `posted` 并双答。创建生产 bot 记录只能在旧服务停止后进行（或使用独立的维护流程，确保旧服务已停）。
 - Shadow 阶段使用**独立 bot 账号**（见 §6），不要把生产 token 放进 shadow home。
 
-### 4.2 profile patch 与审计 sink 行
+### 4.2 profile patch（qwen provider + 审计 sink）
 
-合并 `deploy/dsh-mattermost/profile/cordis.patch.yml` 到 `.../profiles/mattermost-prod/cordis.patch.yml`（至少包含 `audit-exporter` 行，见 §9）。若合并后 `--dump-config` 报行缺失，回到 §2.2 检查 bundles 顺序与 `node_modules` link。
+`prepare-profile.sh` 在 profile patch 为默认空层时会自动安装 `deploy/dsh-mattermost/profile/cordis.patch.yml`；自定义 patch 时按提示合并 `cordis.patch.yml.prod-template`。模板至少包含 `llm-pi-ai-qwen-token-plan-cn`（生产/shadow 同路由，见 §3.3）与 `audit-exporter`（见 §9）。若 `--dump-config` 报行缺失，回到 §2.2 检查 bundles 顺序、`node_modules` link 与 qwen provider 行。
 
 ---
 
@@ -200,7 +222,7 @@ systemctl --user daemon-reload
    - `DSH_MATTERMOST_CWD`/`OUTBOX` 指向 `<shadow-home>/workspace` 及其 `outbox`
    - `DEPT_KB_DIR`/`DEPT_CODE_DIR` 只读，可复用；`DEPLOY1_*` 只读可用（不要启用写）
    - `DSH_MATTERMOST_AUDIT_LOG` 指向 `<shadow-home>/logs/audit.jsonl`
-   - 模型 key 可使用单独受限 key（或同 key，按预算）
+   - 路由必须与生产相同：`DSH_MATTERMOST_PROVIDER=qwen-token-plan-cn`、`DSH_MATTERMOST_MODEL=deepseek-v4.1-flash-1214`、`QWEN_TOKEN_PLAN_CN_API_KEY=<key>`；`DEEPSEEK_API_KEY` 不启用（可选 fallback 的 402 风险见 §3.3）。模型 key 可使用单独受限的 qwen key（或同一 qwen key，按预算）
 3. 以 `prepare-profile.sh --home .../shadow-home` 建 shadow `mattermost-prod` profile（config 默认 `<shadow-home>/config`），启动**非生产** shadow 服务（可手动前台 `tools/dsh ...` 或临时 user unit，端口不同如 3091）；用 shadow bot 记录 `access.chats=[dsh-shadow]`。
    - shadow bot 记录必须使用 shadow token，`appId` 为 shadow bot user id；不创建生产 bot 记录。
 4. 并行验证用例（建议 20–30 条，记录到下表/团队文档）：
@@ -222,14 +244,15 @@ systemctl --user daemon-reload
 
 - **金标准提示集**（推荐）：直接向 `dsh-shadow` 发提示，按 dept-kb/源码/deploy_1 的事实核对；旧 bot 结果可从旧 bot 日志/相同问题历史获取，或人工记录。比较：事实正确性/来源、工具选择、权限拒绝、延迟、失败率。
 - **可选镜像**（只读、需隐私评审）：用独立 observer 账号/token 读取生产频道中 @super-agent 的帖子，把文本复制到 `dsh-shadow` 并 @super-agent-shadow（附件如需镜像可重传到 shadow 频道）；不把 shadow bot 加入生产频道。对比同一问题两份回答；原生产回答由旧 bot 发出，shadow 回答只在 shadow 频道，**不会双答**。不要镜像含敏感信息的消息，不在日志打印 token。
-- 通过标准（建议，由 Owner 确认）：权限/越界/注入用例 100% 正确；无越界发布/写入/模型保存；KB/代码/设备只读证据可核验；附件/绘图/文件发送成功；线程与重启恢复通过；无阻塞性错误；答案质量/延迟达到业务可接受。用户提醒：PoC 顶层 @ 回复进线程（非主时间线）且无进度/流式，需在 shadow 阶段确认可接受。
+- 通过标准（建议，由 Owner 确认）：**使用与生产相同的 qwen 路由**（`qwen-token-plan-cn/deepseek-v4.1-flash-1214`）在 shadow 新顶层线程完成一次真实 completion 冒烟并成功回复，无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`；权限/越界/注入用例 100% 正确；无越界发布/写入/模型保存；KB/代码/设备只读证据可核验；附件/绘图/文件发送成功；线程与重启恢复通过；无阻塞性错误；答案质量/延迟达到业务可接受。用户提醒：PoC 顶层 @ 回复进线程（非主时间线）且无进度/流式，需在 shadow 阶段确认可接受。**既有 session 的 provider/model 创建时固定；换路由后的冒烟必须用新线程**。
 
 ### 6.3 切流前预检（T-1 天）
 
 - [ ] t18 L1/L2/L3 修复已合并且测试通过；`delivery: followup`（未 enable steer）。
 - [ ] shadow 验收通过；业务 Owner 同意行为差异（线程回复、无流式/typing、无历史 backfill）。
-- [ ] `tools/dsh --version` = 0.3.0-rc.4（runtime lock 通过）；`prepare-profile.sh` 对生产 home 已运行且 `--dump-config` 通过。
-- [ ] `runtime.env` 权限 600/目录 700；`env-check.sh --network` 通过；`SUPERAGENT_WRITE_USERS` 确认为实际 Mattermost user id 列表（最小集合）。
+- [ ] **生产与 shadow 同路由**：两侧 `DSH_MATTERMOST_PROVIDER/MODEL` 均为 `qwen-token-plan-cn` / `deepseek-v4.1-flash-1214`，profile 均含 `llm-pi-ai-qwen-token-plan-cn`；未把 DeepSeek 402 fallback 当作默认；shadow 已用该路由完成一次新线程真实 completion 冒烟（§3.3）。
+- [ ] `tools/dsh --version` = 0.3.0-rc.4（runtime lock 通过）；`prepare-profile.sh` 对生产 home 已运行且 `--dump-config` exit 0、stderr 为空并含 qwen provider 行。
+- [ ] `runtime.env` 权限 600/目录 700；`env-check.sh --network` 通过（按 provider 检查 `QWEN_TOKEN_PLAN_CN_API_KEY`）；`SUPERAGENT_WRITE_USERS` 确认为实际 Mattermost user id 列表（最小集合）。
 - [ ] 生产 `DSH_HOME` 备份已完成（`backup.sh`），旧 bot `.bot.env`/`.llm.env`/unit 文件保持可用；Mattermost bot token 已安全记录（只在 600 文件/密码管理器中）。
 - [ ] 审计 sink 已挂载并验证（§9）；日志轮转/健康检查模板已评审。
 - [ ] 通知频道用户切流窗口与回滚联系人；确认无其他机器人/自动化同时响应生产频道。
@@ -239,7 +262,7 @@ systemctl --user daemon-reload
 
 1. **冻结旧 bot**：`systemctl --user stop dept-superagent.service`；`systemctl --user is-active dept-superagent.service` 应为 inactive；`pgrep -af superagent_bot.py` 无进程；确认 Mattermost 中旧 bot 不再回复（WS 断开通常即时）。窗口期内可 `systemctl --user disable dept-superagent.service`，防止重启自动拉起旧 bot（保留 unit 文件用于回滚）。
 2. **准备生产 DSH**：启动 `dsh-mattermost.service`（或先手动启动）；此时生产 bot 记录尚未创建/未连接，不会发消息。按 §4 在 Bots 页面创建 `mattermost` bot（旧 bot `appId` + token，`access.chats` 生产频道），保存后确认适配器连接、日志无错误。若已在维护流程预创建记录，确认旧服务已停后再启动服务。
-3. **生产冒烟**：授权用户在生产频道发 `@super-agent` 测试问题；确认回复来自 DSH（线程内、`root_id` = 触发帖）、无旧 bot 重复回复、会话/审计正常。
+3. **生产冒烟（新线程、真实 completion）**：授权用户在生产频道用**新顶层帖** @super-agent 发一个简单问题（如“只回复 ROUTE_OK”）；必须看到 DSH 实际回复，且回复在线程内、`root_id` = 触发帖、无旧 bot 重复回复、会话/审计正常。同时检查服务日志无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`。若出现 402/QUOTA 或没有回复：不要进入正式接管，按 §6.5 停 DSH 并回滚旧 bot，轮换有余额的 qwen key 后重试；既有线程的 composition 在创建时固定，不能用旧 DeepSeek 线程的失败/成功代替新线程冒烟。
 4. **正式接管**：`systemctl --user enable dsh-mattermost.service`（并启动健康检查 timer，若批准）；确认只有 `dsh-mattermost.service` 运行，旧服务 disabled/inactive；观察 30–60 分钟。
 5. **切流后验证**（见 §11）与通知。
 
@@ -247,7 +270,7 @@ systemctl --user daemon-reload
 
 1. `systemctl --user stop dsh-mattermost.service`；`systemctl --user disable dsh-mattermost.service`；确认无 DSH 进程/端口 3090 监听（`ss -ltnp`）。若有 shadow 服务同时运行，保持其隔离，不影响生产。
 2. `systemctl --user enable --now dept-superagent.service`；确认旧 bot 进程在线并能在生产频道回复（发一条测试 @）；旧 bot 继续使用原 `.bot.env`/`.llm.env`。
-3. 保留 DSH 生产 home 做取证/后续恢复（不要删除）；若 DSH 存储损坏需恢复，按 §8 从备份还原到新目录验证后再决定；恢复时**必须**先 `tools/dsh plugin --profile mattermost-prod install` 重建 node_modules，再检查 `--dump-config` stderr 为空且关键行存在（F5；不要只看 exit 0），见 §8.2；不要在旧 bot 运行时启动 DSH 生产服务（防止双答）。
+3. 保留 DSH 生产 home 做取证/后续恢复（不要删除）；若 DSH 存储损坏需恢复，按 §8 从备份还原到新目录验证后再决定；恢复时**必须**先 `tools/dsh plugin --profile mattermost-prod install` 重建 node_modules，再检查 `--dump-config` stderr 为空且关键行（含 qwen provider 行）存在（F5；不要只看 exit 0），见 §8.2；不要在旧 bot 运行时启动 DSH 生产服务（防止双答）。若回滚原因是 qwen 402/QUOTA，先确认旧 bot `.llm.env` 使用的 key 是否仍有余额：旧 bot 与 DSH 若共用同一额度，回滚旧 bot 并不能解决 402，需先轮换有余额的 key；不要假定 DeepSeek fallback 可用（t25 已知 402，除非已确认新 key 余额并重新验证）。
 4. 若切流期间执行过 deploy_1 写/试算：写操作有 `expected_revision`/备份；检查 `model-backups`、审计记录；试算工程见 §7；**不要**删除模型（`DELETE /machine-mvp/models/{id}` 仅模型 API 存在，禁止用于回滚/清理）。
 5. 记录回滚原因、时间、消息差异（DSH 期间产生的会话在 DSH 存储，旧 bot 不会看到）；如需重新切流，从 §6.3 重新预检。
 
@@ -338,7 +361,8 @@ DSH_HOME=/home/industai/.local/share/dsh-mattermost/home \
   tools/dsh --profile mattermost-prod --dump-config >"$dump" 2>"$err" \
   || { echo 'dump-config failed' >&2; cat "$err" >&2; exit 1; }
 test ! -s "$err" || { echo 'dump-config wrote stderr (e.g. skipped bundle)' >&2; cat "$err" >&2; exit 1; }
-for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools audit-exporter; do
+for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools \
+          llm-pi-ai-qwen-token-plan-cn audit-exporter; do
   grep -q -- "- id: $id" "$dump" || { echo "missing required row: $id" >&2; exit 1; }
 done
 
@@ -358,6 +382,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 ```
 
 - 若仅恢复部分数据（例如损坏的 storage），优先整体恢复 `home`；不要混合新旧 `im_sessions`/`sessions` 造成 session 分叉。
+- 若备份来自 F1 之前的 profile（patch 中没有 `llm-pi-ai-qwen-token-plan-cn` 行），恢复前先把当前 `deploy/dsh-mattermost/profile/cordis.patch.yml` 的 qwen provider 行合并进恢复目标；`restore.sh` 会因缺该行而失败，避免带旧路由启动。
 - Bot token 轮换：在 Mattermost 生成新 token → 旧服务停止后更新 Connector bot record（Bots 页面）→ 更新密码管理器/旧 `.bot.env` 备份 → 验证；切流期间避免 token 同时暴露。
 
 ---
@@ -369,7 +394,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 **模板方案（t19 提供，未安装到生产）**：
 
 - `deploy/dsh-mattermost/audit/audit-exporter.mjs`：standalone Cordis logger exporter（通过绝对路径挂载，已用 `http` 启动验证插件可加载）；只匹配以 `[business-tools] deploy_1 write ` 开头的日志，追加 JSONL 到 `DSH_MATTERMOST_AUDIT_LOG`（默认 `~/.local/share/dsh-mattermost/logs/audit.jsonl`）；单行 `{ts,type,logger,line}`；写失败只报 stderr，不影响工具执行。**权限兜底（A3）**：apply 与每次写入前都会把已存在的日志目录收紧到 0700、已有 audit.jsonl 收紧到 0600（失败仅告警）；新建路径也以 0700/0600 创建；audit.jsonl 为符号链接时拒绝写入并告警。
-- 挂载：`deploy/dsh-mattermost/profile/cordis.patch.yml` 已包含 `audit-exporter` 行；复制/合并到生产 profile patch。路径是仓库绝对路径，移动 checkout 时需同步修改。
+- 挂载：`deploy/dsh-mattermost/profile/cordis.patch.yml` 已包含 `audit-exporter` 行（以及 F1 的 qwen provider 行）；`prepare-profile.sh` 在 profile patch 为默认空层时会自动安装，自定义 patch 时按 `.prod-template` 提示合并。路径是仓库绝对路径，移动 checkout 时需同步修改。
 - 轮转：`deploy/dsh-mattermost/logrotate/dsh-mattermost-audit`（每日、保留 90 天、`copytruncate`、`su industai industai`）——批准后安装；不要自动安装。
 - 验证（切流前/后）：用非授权用户触发一次 `deploy1_update_model`（或授权用户 dry_run）应产生一行 JSONL；`tail -n ... audit.jsonl` 检查含 `user=<Mattermost id>`、`tool=deploy1_...`、`outcome=...`，无 token/change 值；`stat -c '%a'` 为 600。也可先用 `logger` 单元测试或 shadow 环境验证 exporter 文件。
 - 服务日志：journald（`journalctl --user -u dsh-mattermost`）保留启动/运行日志；不要把含 web access token 的原始启动行外传。审计 JSONL 与 journald 是两条独立通道；生产应限制 `$DSH_HOME/logs` 读权限并纳入备份（归档含 user id，按内部数据管理）。
@@ -383,7 +408,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 - **Mattermost**：生产 bot 仅加入生产频道（或按 access 白名单）；`access.chats=[生产频道]`，`users=[]`（频道成员）或按需 user id 白名单；`writable=true`；非白名单频道/非 @ 不触发（adapter 过滤 + dsh-im admission）。
 - **工具**：preset allow-list 仅 28 个工具（IM/KB 10 + 业务 6 + deploy1 12），无 bash/write/edit/通用 fs/shell；KB 只读；代码只读 mirror；Docker 沙箱无网络、只读根、资源限制；`im/before-send` 只允许 outbox 媒体；路径/符号链接校验保留。
 - **写授权**：`deploy1_update_model`/`deploy1_trial_model` 必须当前轮次 Mattermost user id ∈ `SUPERAGENT_WRITE_USERS`（Node identity tracker，`agent/inbox/claimed` + `<im-trigger>`；默认 followup；L2 fail-closed 防 steer 混入；子 agent/非 hosted/缺失 actor 拒绝；bridge 二次校验）；`dry_run` 同样需要授权；写前备份、`expected_revision` 乐观锁、`trial` 不保存模型。
-- **密钥**：`DEEPSEEK_API_KEY` 仅 `runtime.env`/credential；`MATTERMOST_BOT_TOKEN` 仅 Connector 凭证存储；bridge 环境白名单不含 token/DSH_HOME/LLM key/代理；日志不打印 token/change 值；审计不含密钥。
+- **密钥**：`QWEN_TOKEN_PLAN_CN_API_KEY`（默认路由）与可选 `DEEPSEEK_API_KEY` 仅 `runtime.env`/credential；`MATTERMOST_BOT_TOKEN` 仅 Connector 凭证存储；bridge 环境白名单不含 token/DSH_HOME/LLM key/代理；日志不打印 token/change 值；审计不含密钥。
 - **本地 Web**：仅 `127.0.0.1:3090`；web token 仅本机 Bots 页面使用；不开放 LAN。
 
 ---
@@ -393,8 +418,9 @@ deploy/dsh-mattermost/scripts/restore.sh \
 ### 11.1 环境/静态（切流前）
 
 - [ ] `tools/setup-dsh-runtime.sh` + `tools/check-dsh-runtime.mjs` 通过；`tools/dsh --version` = 0.3.0-rc.4。
-- [ ] `prepare-profile.sh` 成功；`--dump-config` exit 0、stderr 空，含 `im-*`、`im-connector-mattermost`、`mattermost-router`、`preset-mattermost`、`mc-business-tools`、`audit-exporter`。
-- [ ] `env-check.sh --network` 全部 ok；`runtime.env` 600、目录 700、不在 repo；`SUPERAGENT_WRITE_USERS` 为最小 Mattermost user id 集合。
+- [ ] `prepare-profile.sh` 成功；`--dump-config` exit 0、stderr 空，含 `im-*`、`im-connector-mattermost`、`mattermost-router`、`preset-mattermost`、`mc-business-tools`、`llm-pi-ai-qwen-token-plan-cn`、`audit-exporter`。
+- [ ] `env-check.sh --network` 全部 ok（按 provider 检查 `QWEN_TOKEN_PLAN_CN_API_KEY`）；`runtime.env` 600、目录 700、不在 repo；`SUPERAGENT_WRITE_USERS` 为最小 Mattermost user id 集合。
+- [ ] **真实 completion 冒烟**：shadow 以生产同一路由 `qwen-token-plan-cn/deepseek-v4.1-flash-1214` 在新顶层线程实际收到回复；日志无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`；`--dump-config`/env-check 通过不能替代这一步（t25 的 DeepSeek 402 见 §3.3）。既有 session composition 创建时固定，换 provider/model 只影响新会话，因此冒烟必须使用新线程。
 - [ ] Node 77/77（t18 后基线）、Python bridge 13/13、旧 bot 模块测试（code_access/device_access/code_runner）通过；旧 bot 文件未变。
 - [ ] `audit-exporter` 可加载、审计 JSONL 600、一次拒绝/成功写审计已验证；logrotate/健康检查模板评审通过。
 - [ ] 生产 home 备份完成且校验和通过；旧 bot `.bot.env`/unit 保留可回滚。
@@ -411,7 +437,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 - [ ] 旧 `dept-superagent.service` 已停/验证 inactive，无旧进程；`dept-superagent.service` 在窗口内不会被自动拉起（必要时 disable）。
 - [ ] DSH 生产服务启动成功（或维护模式启动），端口仅 127.0.0.1:3090；日志无启动错误。
 - [ ] 生产 bot 记录用旧 `appId` + token 创建，`access.chats=[生产频道]`、`writable=true`；适配器在线。
-- [ ] 生产测试 @：线程回复、无旧 bot 双答、无重复 post；`im_sessions`/session 日志/审计正常；`healthcheck.sh` ok。
+- [ ] 生产测试 @（新线程、qwen 同路由真实 completion）：线程回复、无旧 bot 双答、无重复 post；`im_sessions`/session 日志/审计正常；日志无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`；`healthcheck.sh` ok。
 - [ ] 只有 `dsh-mattermost.service` 运行（旧服务 disabled/inactive）；DUPLICATE CHECK：生产频道连续两条测试只产生一份回复。
 - [ ] 回滚演练：按 §6.5 停 DSH→启旧 bot→验证旧 bot 能回复；再按 Owner 决定恢复 DSH（演练记录）。
 
@@ -426,7 +452,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 ### 11.5 备份恢复 / 回滚前验证（F5）
 
 - [ ] 在**隔离目标目录**解压备份后，先执行 `tools/dsh plugin --profile mattermost-prod install`（或使用 `deploy/dsh-mattermost/scripts/restore.sh`）；确认 pnpm store/网络条件满足（可 `--offline` 验证）。
-- [ ] `--dump-config` **exit 0、stderr 为空、包含** `im-connector-mattermost`、`mattermost-router`、`preset-mattermost`、`mc-business-tools`、`audit-exporter`；任一不满足都不得启动/换入生产（不能只看 exit 0）。
+- [ ] `--dump-config` **exit 0、stderr 为空、包含** `im-connector-mattermost`、`mattermost-router`、`preset-mattermost`、`mc-business-tools`、`llm-pi-ai-qwen-token-plan-cn`、`audit-exporter`；任一不满足都不得启动/换入生产（不能只看 exit 0）。
 - [ ] 若使用 `restore.sh` 的目标目录：`restore: OK`，且目标 home 在隔离环境启动后 `healthcheck.sh` ok。
 - [ ] 回滚步骤 §6.5 中如需恢复 DSH home，已按 §8.2 重建依赖并严格校验；旧 bot 与 DSH 不同时运行。
 
@@ -439,7 +465,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 3. **L4**：三条 trial 工程无法通过设备 API 删除/归档，已记录并保持原状；未来清理需服务 Owner 另行变更。
 4. **L6**：审计 exporter 是模板，需在切流前按 §9 挂载并实测；当前代码仅写 logger，无独立持久 sink。
 5. **行为差异**：DSH PoC 顶层 @ 回复进线程、无进度/流式/typing、无断线 backfill；需 Owner/用户确认接受或在切流前迭代。
-6. **模型/密钥**：`DEEPSEEK_API_KEY` 仅 env 注入；若生产要求系统凭据管理，需在切流前替换为 `systemd-creds`/DSM 方案并验证 DSH 读取路径。
+6. **模型/密钥**：默认 `QWEN_TOKEN_PLAN_CN_API_KEY`、可选 `DEEPSEEK_API_KEY` 仅 env 注入；若生产要求系统凭据管理，需在切流前替换为 `systemd-creds`/DSM 方案并验证 DSH 读取路径。DeepSeek fallback 已知 402/QUOTA 风险，未确认余额前不得作为默认；生产与 shadow 必须使用同一 qwen 路由。
 7. **bot token 轮换/恢复**：旧 `.bot.env` 保留 token 供回滚，需按秘密管理；切流后按安全策略轮换并同步 Connector 记录。
 8. **运维告警**：healthcheck 仅写 journald/退出码；无外部告警接入（后续可接监控，不在本期）。
 
@@ -454,4 +480,5 @@ deploy/dsh-mattermost/scripts/restore.sh \
 - 基线回归：pinned Node 24.22.3 下 `dsh-mattermost` Node 单测 77/77；Python bridge 13/13。
 - 生产 `dept-superagent.service`、`~/.dsh`/desktop profile、生产 bot 与生产频道未改动；临时测试目录仅位于 `/tmp`；未创建 shadow/production bot，未安装 systemd/logrotate/审计 exporter 到生产配置。
 - **F5 修复复核（t22）**：在隔离临时 home 复现——仅解压备份（不含 `node_modules`）后 `--dump-config` 为 **exit 0 但 stderr 警告跳过 `@local/dsh-mattermost`、1468 行且缺 Mattermost 行**；执行 `tools/dsh plugin --profile mattermost-prod install` 后为 **exit 0、stderr 空、1564 行、关键行齐全**。`restore.sh`（普通与 `--offline`，目标为空目录）和 `prepare-profile.sh`（目标已有 profile 但无 `node_modules`）都会重建依赖并严格校验；恢复后的 home 在 `127.0.0.1:3198` 启动成功且 `healthcheck.sh` ok。§8.2、§11.5、§6.5 已补齐“install + stderr 为空 + 关键行”要求。
+- **F1 生产 qwen 路由（t27）**：`deploy/dsh-mattermost/profile/cordis.patch.yml` 新增 `llm-pi-ai-qwen-token-plan-cn` provider 行（`qwen-token-plan-cn` / `deepseek-v4.1-flash-1214`，旧 bot 的 `token-plan.cn-beijing.maas.aliyuncs.com` endpoint，`QWEN_TOKEN_PLAN_CN_API_KEY`）；`runtime.env.example` 默认改为 qwen 路由并保留 DeepSeek 作为可选 fallback（标注 402/QUOTA 风险）；`env-check.sh` 按 provider 检查对应 key。隔离临时 home 验证：`prepare-profile.sh` 自动安装生产 patch，`--dump-config` exit 0、stderr 空、含 `llm-pi-ai-qwen-token-plan-cn`/`audit-exporter`；临时服务在 `127.0.0.1:3192` 启动成功且 `healthcheck.sh` ok。未执行真实模型调用/模型写，未改生产；同路由 shadow 真实 completion 冒烟由 t28 复测（§3.3/§6.3/§11.1）。
 - **A1–A4 低优先级项（t23）**：`prepare-profile.sh` 的 stderr 改为 `mktemp` + `trap` 清理（不再使用固定 `/tmp/dsh-prepare-profile.err`）；自定义 `--home`（shadow）时 config/workspace/outbox/logs/tmp/backups 全部派生在 home 内，新增 `--config-dir` 覆盖，`--home /tmp/t23-shadow/home` 实测 exit 0、stderr 0、config 位于临时 home，生产 `~/.config/dsh-mattermost` 未被创建/改动；`audit-exporter.mjs` 对预置 755 目录/644 文件在 apply 与首次写入时收紧为 700/600（失败仅告警），audit.jsonl 为符号链接时拒绝写入；`check-dsh-runtime.mjs` 用法注释明确必须用 pinned Node 24.22.3（系统 Node 22 运行会提示 pinned 路径并 exit 1，pinned Node 运行 exit 0）。`bash -n` 全部 deploy 脚本通过；`node --test` 77/77；Python bridge 13/13；未触碰生产配置/服务。

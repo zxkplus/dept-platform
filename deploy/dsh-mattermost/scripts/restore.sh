@@ -114,7 +114,8 @@ if [ -s "$err" ]; then
   cat "$err" >&2
   exit 1
 fi
-for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools audit-exporter; do
+for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools \
+          llm-pi-ai-qwen-token-plan-cn audit-exporter; do
   if ! grep -q -- "- id: $id" "$out"; then
     echo "restore: composed profile is missing required row: $id" >&2
     exit 1

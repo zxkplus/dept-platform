@@ -125,11 +125,22 @@ if [ ! -d "$PROFILE_DIR/node_modules" ]; then
     "$REPO_ROOT/tools/dsh" plugin --profile "$PROFILE" install
 fi
 
-if ! grep -q 'audit-exporter' "$PROFILE_DIR/cordis.patch.yml" 2>/dev/null; then
-  if [ -f "$PROFILE_DIR/cordis.patch.yml" ]; then
+TEMPLATE_PENDING=0
+if ! grep -q 'audit-exporter' "$PROFILE_DIR/cordis.patch.yml" 2>/dev/null \
+   || ! grep -q 'llm-pi-ai-qwen-token-plan-cn' "$PROFILE_DIR/cordis.patch.yml" 2>/dev/null; then
+  # Install the production patch automatically only when the profile patch is the
+  # shipped empty layer (comments/blank/[]). Never overwrite a custom patch; leave
+  # the template beside it (and fail the validation below until it is merged).
+  patch_body="$(sed -e 's/#.*$//' -e '/^[[:space:]]*$/d' "$PROFILE_DIR/cordis.patch.yml" 2>/dev/null || true)"
+  if [ -z "$patch_body" ] || [ "$patch_body" = "[]" ]; then
+    cp "$PROFILE_TEMPLATE_DIR/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml"
+    chmod 600 "$PROFILE_DIR/cordis.patch.yml"
+    echo "prepare-profile: installed production profile patch template (qwen provider + audit sink)"
+  else
     cp "$PROFILE_TEMPLATE_DIR/cordis.patch.yml" "$PROFILE_DIR/cordis.patch.yml.prod-template"
+    TEMPLATE_PENDING=1
+    echo "prepare-profile: custom profile patch lacks qwen provider/audit sink; template written to $PROFILE_DIR/cordis.patch.yml.prod-template"
   fi
-  echo "prepare-profile: audit sink row not present; template written to $PROFILE_DIR/cordis.patch.yml.prod-template"
 fi
 
 # Validate the composed profile (read-only) and require the PoC rows.  Use a private
@@ -147,7 +158,8 @@ if [ -s "$err" ]; then
   cat "$err" >&2
   exit 1
 fi
-for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools; do
+for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools \
+          llm-pi-ai-qwen-token-plan-cn audit-exporter; do
   if ! printf '%s\n' "$dump" | grep -q -- "- id: $id"; then
     echo "prepare-profile: composed profile is missing row: $id" >&2
     exit 1
@@ -159,6 +171,10 @@ echo "prepare-profile: DSH_HOME=$HOME_REAL (dirs: workspace=$WORKSPACE_DIR, outb
 echo "prepare-profile: profile=$PROFILE verified (--dump-config ok); no service was installed or started."
 echo "Next (manually, after review):"
 echo "  1) install runtime.env to $CONFIG_DIR/runtime.env (mode 600) from deploy/dsh-mattermost/runtime.env.example"
-echo "  2) merge deploy/dsh-mattermost/profile/cordis.patch.yml into $PROFILE_DIR/cordis.patch.yml (for the audit sink)"
+if [ "$TEMPLATE_PENDING" = 1 ]; then
+  echo "  2) merge $PROFILE_DIR/cordis.patch.yml.prod-template into $PROFILE_DIR/cordis.patch.yml (qwen provider + audit sink), then re-run this script"
+else
+  echo "  2) production profile patch is installed (qwen provider + audit sink); review it before start"
+fi
 echo "  3) create the Mattermost bot record inside this DSH_HOME (Bots page or reviewed fixture) when ready"
 echo "  4) install/start the systemd unit only per docs/dsh-mattermost-production-runbook.md"

@@ -6,10 +6,33 @@
 # restate whole rows here unless you intend to replace their complete config:
 # a patch replaces the targeted row's entire `config` object.
 #
-# Audit sink (L6): mount the standalone logger exporter template so
-# `[business-tools] deploy_1 write ...` audit records are persisted to JSONL.
-# The path is this checkout's deploy template; adjust if the checkout moves.
+# Provider route (F1): production and shadow use qwen-token-plan-cn /
+# deepseek-v4.1-flash-1214 through the old bot's Aliyun Token Plan endpoint.
+# The route key is an installed pi-ai catalog route; this home-patch row
+# overrides its endpoint and model to match the old bot's non-secret LLM route.
+# The key is referenced as QWEN_TOKEN_PLAN_CN_API_KEY and is never stored here.
+# DSH 0.3.0-rc.4's pi-ai catalog does not list the 1214 model id, so the model is
+# declared explicitly with the capacities/input modalities of its 4.1-flash sibling.
+# A known-bad DeepSeek fallback (402/QUOTA) remains available via env only; see
+# runtime.env.example and the runbook §3/§6.3.
+#
+# Rows are inserted in profile order; the audit exporter only filters
+# `[business-tools] deploy_1 write ...` records (L6).
 - insert:
+    - id: llm-pi-ai-qwen-token-plan-cn
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: qwen-token-plan-cn
+        displayName: Qwen Token Plan CN
+        apiKeyEnv: QWEN_TOKEN_PLAN_CN_API_KEY
+        api: openai-completions
+        baseURL: https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+        models:
+          - id: deepseek-v4.1-flash-1214
+            name: DeepSeek V4.1 Flash 1214
+            contextWindow: 1000000
+            maxTokens: 384000
+            input: [text, image]
     - id: audit-exporter
       name: /home/industai/workspace/dept-platform/deploy/dsh-mattermost/audit/audit-exporter.mjs
       config:

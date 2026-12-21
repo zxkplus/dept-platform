@@ -22,7 +22,7 @@
 | T1 Top-level @ → 线程回复 | **通过** | 回复 `root_id`=触发帖 `dqt6mn6...`；`kb_search`/`kb_read`/`im_reply` confirmed；session `im-4d7081...` |
 | T2 同线程续聊 | **通过** | 同 session `im-4d7081...`；回复在 `root=dqt6mn6...`；能复述上轮内容 |
 | T2b 不同顶层帖隔离 | **通过** | 新线程/新 session `im-902794...`（root `9ij8ffp...`）；回复正确 |
-| T3 代码只读 4 工具 | **通过** | `repo_info` commit `dbfa3412...`；`list_code_files`；`search_code def main` 12 条；`read_code measure_api/__main__.py` 1–30；回复带 repo/path:line+commit |
+| T3 代码只读 4 工具 | **通过** | `repo_info` commit `dbfa3412...`；`list_code_files`；`search_code def main` 12 条（默认 `max_results=12` 截断；实际 32 条，见 §12/F3）；`read_code measure_api/__main__.py` 1–30；回复带 repo/path:line+commit |
 | T4 deploy1 只读 | **通过** | `deploy1_system_status`/`deploy1_list_models` ok，fetched_at `2026-12-21T22:16:07+08:00`，10 个模型 |
 | T5 execute_python + im_send_file | **通过** | Docker 沙箱 exit 0 → `outbox/artifacts/763eed69.../cosine_wave_shadow_t25.png`（50370B）；`im_send_file` confirmed；Mattermost 附件 `rdpigton...` 50370B，下载字节与本地一致（sha256 `19e1603c...`）；无容器残留 |
 | T6 入站附件 TXT/PDF/DOCX/PPTX | **通过** | `im_read_file`→`read_attachment`；标记分别 橙色狐狸-9251 / Purple Otter-4192 / 银色羚羊-7734 / 金色麋鹿-5520 均正确 |
@@ -65,7 +65,7 @@ deploy/dsh-mattermost/scripts/env-check.sh --env-file .../config/runtime.env --h
 - T3（post `tck9gtyk6pgatxjh5zg1cpkxsh`，session `im-9d0a74e9aae8f5fd343d288d5530b4af`）：
   - `repo_info {"repo":"measure_project"}` → commit `dbfa34129646270d33b993ced1a44f313b4bad60`，`commit_date 2026-12-18`，subject `feat: 支持 V2 算法直接读取共享内存原始像素`
   - `list_code_files {"repo":"measure_project","limit":30}` → 列出顶层/`.scratch/v2-rewrite/...`（370 总量，截断）
-  - `search_code {"query":"def main","repo":"measure_project"}` → count 12（含 `measure_api/__main__.py:14` 等）
+  - `search_code {"query":"def main","repo":"measure_project"}` → count 12（默认 `max_results=12` 截断数；实际 32 条匹配，见 §12/F3；含 `measure_api/__main__.py:14` 等）
   - `read_code {"repo":"measure_project","path":"measure_api/__main__.py","start_line":1,"end_line":30}` → 带行号正文+commit
   - bot 回复含 repo/path:line 与 commit。
 - T4（post `6xzq55hgsbfi9krbsk5qdb818e`，session `im-0355185d40dae9597742aeeadbdad89a`）：
@@ -140,3 +140,10 @@ deploy/dsh-mattermost/scripts/env-check.sh --env-file .../config/runtime.env --h
 ## 11. 结论
 
 真实 shadow 测试通过（最终 HEAD `5f0d3ec`）：独立 shadow bot + 私有频道 + 隔离 DSH 0.3.0-rc.4 home 在非生产端口完成 Top-level @→线程回复、同线程续聊、跨线程隔离、代码只读 4 工具、deploy1 只读、execute_python 真 Docker 绘图并经 outbox 发送（字节一致）、TXT/PDF/DOCX/PPTX 附件抽取、非授权写/试算拒绝（writeUsers 空）、伪造 trigger/注入拒绝、越界路径与 outbox 外文件拒绝、重启后同线程恢复、审计 JSONL（600）与 token 扫描 0 命中。无新阻塞缺陷；未触生产服务/bot/profile/模型，临时 bot/用户/频道/文件已清理。
+
+## 12. 后续修订（t27：F1 路由固化 / F3 计数说明）
+
+本节不修改 t25 的历史实测结果，只记录后续修复与澄清：
+
+- **F1（模型路由，t27 修复）**：`deploy/dsh-mattermost/profile/cordis.patch.yml` 现在安装 `llm-pi-ai-qwen-token-plan-cn` provider 行（路由 `qwen-token-plan-cn` / model `deepseek-v4.1-flash-1214`，旧 bot 的 Aliyun Token Plan endpoint，key env `QWEN_TOKEN_PLAN_CN_API_KEY`）；`runtime.env.example` 默认改为该 qwen 路由，DeepSeek 仅保留为可选 fallback 并标注 t25 观察到的 402/QUOTA 风险；`prepare-profile.sh` 在默认空 profile patch 时自动安装该模板；`env-check.sh` 按当前 provider 检查对应 key。runbook §3.3/§6.3/§11.1 已要求 **shadow 与 production 同路由**、新线程真实 completion 冒烟，并写明既有 session composition 创建时固定、换 provider 只影响新会话。**同路由 shadow 真实冒烟由 t28（verifier）复测。**
+- **F3（证据计数澄清）**：T3 的 `search_code {"query":"def main"}` 返回 `count=12` 是工具默认 `max_results=12` 的**截断数**；仓库实际 `def main` 匹配为 **32 条**（t26 独立核验）。T3 仍通过，12 不应被读作总数。

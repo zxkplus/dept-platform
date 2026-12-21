@@ -189,8 +189,8 @@ The bundle's `cordis.patch.yml` supplies defaults; the profile's `cordis.patch.y
   name: '@local/dsh-mattermost/router'
   config:
     agentPreset: mattermost-bot
-    provider: deepseek-official       # must match a model route configured in the profile
-    model: deepseek-flash
+    provider: deepseek-official       # bundle default; must match a configured route (production deploy template: qwen-token-plan-cn)
+    model: deepseek-flash             # production deploy template: deepseek-v4.1-flash-1214
     cwd: /abs/path/to/dsh-mattermost/workspace
     delivery: followup                # followup | steer
     outboxDir: /abs/path/to/dsh-mattermost/workspace/outbox
@@ -262,7 +262,7 @@ header/session is missing. `writeUsers` is empty by default and denies all write
 
 Environment overrides used by the bundle defaults:
 
-- `DSH_MATTERMOST_PROVIDER` / `DSH_MATTERMOST_MODEL` — model route (defaults `deepseek-official` / `deepseek-flash`)
+- `DSH_MATTERMOST_PROVIDER` / `DSH_MATTERMOST_MODEL` — model route (bundle defaults `deepseek-official` / `deepseek-flash`; the production deploy template in `deploy/dsh-mattermost/profile/cordis.patch.yml` installs and selects `qwen-token-plan-cn` / `deepseek-v4.1-flash-1214` with `QWEN_TOKEN_PLAN_CN_API_KEY`; the DeepSeek fallback key was observed 402/QUOTA in t25)
 - `DSH_MATTERMOST_CWD` / `DSH_MATTERMOST_OUTBOX` — session cwd / outbox (defaults under this package's `workspace/`)
 - `DEPT_KB_DIR` — department KB root (default `$HOME/workspace/dept-kb`)
 - `DSH_MATTERMOST_REPO_DIR` / `DSH_MATTERMOST_BRIDGE_SCRIPT` / `DSH_MATTERMOST_PYTHON` — bridge repo root / script path / Python interpreter
