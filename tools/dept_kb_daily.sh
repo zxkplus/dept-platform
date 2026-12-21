@@ -87,6 +87,12 @@ if [ "$(git rev-parse HEAD)" != "$HEAD_BEFORE" ]; then
   exit 1
 fi
 
+TODAY_ENTRY_COUNT="$(grep -c "^## \\[$TODAY\\] 每日整理" "$KB/wiki/治理日志.md" || true)"
+if [ "${TODAY_ENTRY_COUNT:-0}" -gt 1 ]; then
+  echo "同一天出现多个每日整理条目，拒绝提交；请人工核对" >&2
+  exit 1
+fi
+
 mapfile -t CHANGED < <(git -c core.quotepath=false diff --name-only HEAD --)
 mapfile -t UNTRACKED < <(git -c core.quotepath=false ls-files --others --exclude-standard)
 if [ "${#UNTRACKED[@]}" -gt 0 ]; then
