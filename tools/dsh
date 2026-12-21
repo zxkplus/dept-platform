@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Launch the pinned official DSH 0.3.0-rc.4 CLI installed by tools/setup-dsh-runtime.sh.
+#
+# Why this wrapper exists:
+#   - PATH `dsh` on this machine is 0.1.5-rc.1 (too old).
+#   - `tools/dsh030` runs the desktop app.asar (0.3.0-rc.2) and is retained only for the
+#     historical PoC record; it is no longer the acceptance runtime.
+#   - @deepseek-ai/dsh@0.3.0-rc.4 requires Node ^24.22.3 || >=26.13.1.
+#
+# Environment:
+#   DSH_RUNTIME_ROOT  runtime install root (default ~/.local/share/dsh-runtime)
+#   DSH_HOME          profile/session home. Defaults to /tmp/dsh-mm-rc4/home for safety;
+#                     set explicitly for another isolated home.
+#                     The production /home/industai/.dsh is refused unless
+#                     DSH_ALLOW_PRODUCTION_HOME=1 is set (this PoC must not migrate production).
+set -euo pipefail
+
+RUNTIME_ROOT="${DSH_RUNTIME_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/dsh-runtime}"
+NODE_BIN="$RUNTIME_ROOT/node-v24.22.3-linux-x64/bin/node"
+DSH_BIN="$RUNTIME_ROOT/dsh-0.3.0-rc.4/node_modules/@deepseek-ai/dsh/lib/bin.js"
+
+if [ ! -x "$NODE_BIN" ]; then
+  echo "dsh: pinned Node 24.22.3 not found at $NODE_BIN; run tools/setup-dsh-runtime.sh" >&2
+  exit 1
+fi
+if [ ! -f "$DSH_BIN" ]; then
+  echo "dsh: @deepseek-ai/dsh@0.3.0-rc.4 not found at $DSH_BIN; run tools/setup-dsh-runtime.sh" >&2
+  exit 1
+fi
+
+if [ -z "${DSH_HOME:-}" ]; then
+  export DSH_HOME=/tmp/dsh-mm-rc4/home
+fi
+# --version/--help do not read a profile or write storage; allow them even when the caller's
+# shell still carries the production DSH_HOME from the desktop app environment.
+case "${1:-}" in
+  --version|-V|--help|-h) ;;
+  *)
+    if [ "$DSH_HOME" = "/home/industai/.dsh" ] && [ "${DSH_ALLOW_PRODUCTION_HOME:-0}" != "1" ]; then
+      echo "dsh: refusing production DSH_HOME=/home/industai/.dsh (set DSH_ALLOW_PRODUCTION_HOME=1 only when intentionally migrating production)" >&2
+      exit 2
+    fi
+    ;;
+esac
+
+exec "$NODE_BIN" "$DSH_BIN" "$@"

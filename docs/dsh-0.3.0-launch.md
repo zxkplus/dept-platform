@@ -1,6 +1,6 @@
 # DSH 0.3.0-rc.2 实际启动/装载路径（t6，历史文档）
 
-> **历史文档说明（t11 导入后）**：本文记录 PoC 阶段（DSH 0.3.0-rc.2，桌面 AppImage 挂载 + 历史包装器 `$DSH030`）的启动路径。包装器 `dsh030` 位于原 PoC 工作区，**不在 dept-platform 仓库**；本文以 `DSH030=/path/to/legacy-dsh030` 表示它。官方 DSH 0.3.0-rc.4 运行时迁移由 t12 接入；本分支 `package.json` 的 peerDependencies 目前仍为 rc.2。生产和新分支不要依赖 AppImage 挂载点或 `/tmp` 运行时。
+> **历史文档说明（t11 导入 + t12 更新）**：本文记录 PoC 阶段（DSH 0.3.0-rc.2，桌面 AppImage 挂载 + 历史包装器 `$DSH030`）的启动路径。包装器 `dsh030` 位于原 PoC 工作区，**不在 dept-platform 仓库**；本文以 `DSH030=/path/to/legacy-dsh030` 表示它。**当前验收运行时已切换为官方 `@deepseek-ai/dsh@0.3.0-rc.4` + 固定 Node.js v24.22.3，见 [`dsh-runtime-rc4.md`](dsh-runtime-rc4.md)；本分支 `package.json` 的 peerDependencies 已更新为 rc.4。** 生产和新分支不要依赖 AppImage 挂载点或 `/tmp` 运行时。
 
 > 结论先行：**不需要安装 npm 版 0.3.0-rc.2 CLI，也不需要改动 desktop profile**。桌面 AppImage（当前挂载于 `/tmp/.mount_DSH-NEpCoMOg`）内的 `dsh-desktop-next` 支持 Electron Node 模式；以 `ELECTRON_RUN_AS_NODE=1` 调用 `app.asar/lib/desktop-cli.js` 即可运行打包的 **DSH 0.3.0-rc.2 CLI**（与桌面自带 `dsh` 终端 shim 走同一入口）。配合独立 `DSH_HOME`，已验证 `dsh-base` + `dsh-web-app` + `dsh-im-bundle` 组合、`--dump-config`、本地 bundle 装载和 Web 启动。
 

@@ -1,13 +1,13 @@
 # Super-agent → DSH IM runtime 迁移方案
 
 > 基线：`docs/dsh-mattermost-poc-design.md`、`docs/dsh-mattermost-poc-verification.md` 与 `/home/industai/workspace/dept-platform/dsh-mattermost`。
-> 状态：PoC 已通过独立验证与复核（t10 pass），并已导入 `dept-platform` 分支 `feat/dsh-mattermost`（t11，尚未 push）；生产 `dept-platform` 的 Super-agent 尚未切流。PoC 验证运行时为 DSH 0.3.0-rc.2；官方 DSH 0.3.0-rc.4 运行时切换由 t12 接入，本文给出下一阶段的拆分、权限、工具迁移、切流和回滚方案。
+> 状态：PoC 已通过独立验证与复核（t10 pass），并已导入 `dept-platform` 分支 `feat/dsh-mattermost`（t11）；t12 已把验收运行时切到官方 DSH 0.3.0-rc.4 + Node 24.22.3（见 [`dsh-runtime-rc4.md`](dsh-runtime-rc4.md)）并产出工具迁移设计（[`dsh-tool-migration.md`](dsh-tool-migration.md)）。生产 `dept-platform` 的 Super-agent 尚未切流。本文给出下一阶段的拆分、权限、工具迁移、切流和回滚方案。
 
 ## 1. 当前基线
 
 已有能力（PoC，未进生产）：
 
-- DSH 0.3.0-rc.2 的 Mattermost Satori adapter / connector / thread router
+- 官方 DSH 0.3.0-rc.4（Node 24.22.3）运行时下的 Mattermost Satori adapter / connector / thread router
 - 单群、线程根到 DSH 会话的确定性映射，重启后 session 恢复
 - 只读 `kb_search` / `kb_read`、入站图片与文本附件读取（`im_read_image` / `im_read_file` → `read_inbound_file`）
 - 出站 `im_send` / `im_reply` / `im_send_file`，outbox 媒体守卫，文件/图片上传
@@ -19,7 +19,7 @@ PoC 尚未具备：
 - 现有 Super-agent 工具（源码、设备、试算、Python 绘图、附件解析、身份）迁移
 - 按 Mattermost 用户分配写权限（`SUPERAGENT_WRITE_USERS` 等价物）
 - 进度占位/流式/typing、线程级 `/new`、历史/断线 backfill
-- 在不依赖 Desktop app.asar 挂载点的稳定 DSH 运行时
+- （t12 已完成）不依赖 Desktop app.asar 挂载点的官方 npm 运行时；生产仍需固定 `$DSH_RUNTIME_ROOT` 与升级流程
 
 ## 2. 目标架构
 
@@ -117,9 +117,9 @@ PoC 的 `access` 是 bot/chat/user 白名单，不等于按人工具权限。生
 
 ## 9. 风险与待确认
 
-1. **运行时**：PoC 历史包装器 `dsh030` 依赖 Desktop AppImage 挂载点，且不在本仓库；生产需要官方 0.3.x 运行时或稳定的本地安装（t12 接入官方 0.3.0-rc.4 运行时）。
+1. **运行时**：t12 已接入官方 0.3.0-rc.4 + Node 24.22.3（`tools/setup-dsh-runtime.sh`、`tools/dsh`）；生产需把 runtime 安装目录固定到服务账号可读路径并纳入升级/校验流程。
 2. **权限**：按线程共享会话中的当前触发用户解析必须在真实 DSH IM API 上验证，不能在 prompt 里相信 `from` 自称。
 3. **上游 bug**：F1 的 `ctx.http.get` 小写 method 已在 adapter 侧绕过；升级 DSH 后要回归，避免绕过失效或重复。
 4. **附件**：PDF/Office 正文暂不提取；如需支持，应走明确的大小/类型/权限边界。
-5. **运行环境**：PoC 依赖 `/tmp` 里的 DSH 运行时解包、`node_modules` 链接；生产必须 rebuild/固定。
+5. **运行环境**：PoC 的 `node_modules` 仍是指向 `$HOME/.local/share/dsh-runtime/dsh-0.3.0-rc.4/node_modules` 的本地 symlink（`scripts/link-runtime.mjs` 校验版本）；生产需固定 runtime 路径/版本并避免 `/tmp` 临时链接。
 6. **仓库归属与发布策略**：PoC 已导入 `dept-platform` 分支 `feat/dsh-mattermost`（t11，未 push）；生产切流与发布策略仍需 Owner 确认。

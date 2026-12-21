@@ -1,8 +1,8 @@
 # @local/dsh-mattermost — Mattermost platform plugin PoC
 
-> **导入分支说明（t11）**：本目录由 PoC 工作区导入 `dept-platform` 分支 `feat/dsh-mattermost`；包内默认路径、文档与测试命令已改为本仓库的 `dept-platform/dsh-mattermost` 与 `../docs/`（不提交 `node_modules`、`workspace/.dsh` 或任何测试产物）。PoC 在 **DSH 0.3.0-rc.2**（桌面 AppImage + 历史包装器 `dsh030`）上完成验证；`dsh030` **不在本仓库**，不是新分支运行时，`package.json` 的 peerDependencies 目前仍指向 rc.2。官方 DSH 0.3.0-rc.4 运行时切换由 t12 接入；在 t12 完成前，下文的 `$DSH030` 命令仅用于历史复现，不要用于生产。
+> **运行时（t12 更新）**：本目录由 PoC 工作区导入 `dept-platform` 分支 `feat/dsh-mattermost`；包内默认路径、文档与测试命令已改为本仓库的 `dept-platform/dsh-mattermost` 与 `../docs/`（不提交 `node_modules`、`workspace/.dsh` 或任何测试产物）。验收运行时已从桌面 AppImage 的 DSH 0.3.0-rc.2（历史包装器 `dsh030`，不在本仓库）切换到**官方 npm 包 `@deepseek-ai/dsh@0.3.0-rc.4` + 固定 Node.js v24.22.3**；`package.json` 的 peerDependencies 与 profile（`dsh-base`/`dsh-web-app`/`dsh-im-bundle`）均为 rc.4。安装/启动见 [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md)，业务工具迁移设计见 [`../docs/dsh-tool-migration.md`](../docs/dsh-tool-migration.md)。PoC 的端到端历史验证记录仍基于 rc.2；rc.4 已完成 `--version`、`--dump-config`、50 个单测与 Web 启动验证。
 
-Minimal Mattermost platform plugin for the **DSH 0.3.0-rc.2** IM runtime. It keeps the Mattermost side thin:
+Minimal Mattermost platform plugin for the **DSH 0.3.0-rc.4** IM runtime. It keeps the Mattermost side thin:
 a Satori `Adapter` for Mattermost REST/WebSocket, a connector registration for the Bots page, a small thread ->
 hosted-session router with an outbound media guard, two read-only `dept-kb` tools and a bounded text reader for
 staged inbound attachments.
@@ -10,6 +10,8 @@ staged inbound attachments.
 Design: [`../docs/dsh-mattermost-poc-design.md`](../docs/dsh-mattermost-poc-design.md)
 Transport inventory: [`../docs/mattermost-transport-map.md`](../docs/mattermost-transport-map.md)
 PoC legacy launch path (DSH 0.3.0-rc.2, historical): [`../docs/dsh-0.3.0-launch.md`](../docs/dsh-0.3.0-launch.md)
+Current official runtime (DSH 0.3.0-rc.4): [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md)
+Business tool migration design: [`../docs/dsh-tool-migration.md`](../docs/dsh-tool-migration.md)
 Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/dsh-mattermost-migration-plan.md)
 
 ## What is in the PoC
@@ -43,7 +45,7 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
 - **Outbound**: Markdown replies via `im_send` / `im_reply`; files/images via `im_send_file` or inline `<img>`/`<file>`
   from `workspace/outbox/`. Uploads use `POST /api/v4/files` multipart and `file_ids` on `POST /api/v4/posts`.
   The adapter reads `file:` / `data:` / `base64:` resource bytes itself (`fs` / inline decoding) instead of
-  `PrepareContext.fetch`; DSH 0.3.0-rc.2's `ctx.fetch` calls `ctx.http.get(file:)`, whose lower-case `'get'`
+  `PrepareContext.fetch`; DSH 0.3.0-rc.2/rc.4's `ctx.fetch` calls `ctx.http.get(file:)`, whose lower-case `'get'`
   is rejected with 405 by `cordis-plugin-http`'s file/data `http/fetch` handlers (F1). `file:` uploads therefore
   do not depend on that upstream path. As defense in depth (R2), the adapter config carries `outboxDir` and
   `uploadResource` re-checks the realpath of every `file:` source against it before reading bytes; the router guard
@@ -67,7 +69,7 @@ dsh-mattermost/
   package.json                 # "@local/dsh-mattermost", ESM, exports ., ./connector, ./router, ./kb-tools
   cordis.patch.yml             # bundle layer: connector, router, preset-mattermost
   .gitignore                   # node_modules, workspace/.dsh, logs
-  scripts/link-runtime.mjs     # rebuild node_modules from the mounted DSH AppImage (app.asar + unpacked overlay)
+  scripts/link-runtime.mjs     # validate pinned official DSH 0.3.0-rc.4 runtime and symlink node_modules
   src/
     index.js                   # default export MattermostBot (Adapter)
     connector.js               # registers platform `mattermost` with ctx.imConnector + check()
@@ -95,69 +97,58 @@ dsh-mattermost/
 
 ## Dependencies / local runtime link
 
-The package imports the DSH 0.3.0-rc.2 runtime packages:
+The package imports the official DSH 0.3.0-rc.4 runtime packages:
 
-- `@deepseek-ai/cordis`, `@deepseek-ai/cordis-plugin-http`
-- `@deepseek-ai/cordis-plugin-im-core` (5.0.1), `@deepseek-ai/cordis-plugin-im-markdown` (4.0.1),
-  `@deepseek-ai/satori-element` (4.0.1), `@deepseek-ai/schemastery` (3.20.0)
-- `@deepseek-ai/dsh-im`, `@deepseek-ai/dsh-im-connector`, `@deepseek-ai/dsh-tools` (0.3.0-rc.2)
+- `@deepseek-ai/cordis` (4.2.1), `@deepseek-ai/cordis-plugin-http` (1.6.2)
+- `@deepseek-ai/cordis-plugin-im-core` (5.0.2), `@deepseek-ai/cordis-plugin-im-markdown` (4.0.2),
+  `@deepseek-ai/satori-element` (4.0.2), `@deepseek-ai/schemastery` (3.20.1)
+- `@deepseek-ai/dsh-im`, `@deepseek-ai/dsh-im-connector`, `@deepseek-ai/dsh-tools` (0.3.0-rc.4)
 
-`node_modules` is **not** committed in this branch. During the PoC, `dsh-mattermost/node_modules` was a symlink to the
-DSH 0.3.0-rc.2 runtime's extracted `node_modules` (`/tmp/dsh-runtime/node_modules`, unpacked from the desktop
-`app.asar`); that is how the linked local package resolved `@deepseek-ai/*` (pnpm prints a peer-dependency warning when
-linking a local package). The `scripts/link-runtime.mjs` helper and `/tmp` runtime are PoC-legacy workarounds; the
-stable dependency setup for this branch is handled by t12.
-
-### Rebuild the legacy local runtime link (DSH 0.3.0-rc.2, historical)
-
-This helper is only for reproducing the PoC against a mounted desktop AppImage; it is not the production dependency
-solution (t12). The mount point can change between launches. Rebuild the extracted tree (including the
-`app.asar.unpacked/node_modules` overlay such as `fflate`, which the real asar runtime reads from disk) and relink:
+`node_modules` is **not** committed in this branch. Install the pinned official runtime outside the repo once:
 
 ```bash
-cd /path/to/dept-platform/dsh-mattermost
-APPDIR=/tmp/.mount_DSH-NEpCoMOg     # or: export DSH030_APPDIR=... from the current AppImage mount
-node scripts/link-runtime.mjs --appdir "$APPDIR" --out /tmp/dsh-runtime
-# equivalent to: npm run runtime:link -- --appdir "$APPDIR" --out /tmp/dsh-runtime
-readlink node_modules                 # -> /tmp/dsh-runtime/node_modules
-node --test                           # 50 tests
+cd /path/to/dept-platform
+tools/setup-dsh-runtime.sh          # Node v24.22.3 + @deepseek-ai/dsh@0.3.0-rc.4 + dsh-im-bundle@0.3.0-rc.4
+cd dsh-mattermost
+node scripts/link-runtime.mjs       # validates the rc.4 dependency set and symlinks node_modules
+# equivalent to: npm run runtime:link
+node --test                         # 50 tests
 ```
 
-The script extracts regular file entries of `resources/app.asar`'s `node_modules` and overlays
-`resources/app.asar.unpacked/node_modules`. On another machine you can instead install the declared peer
-dependencies into `dsh-mattermost/node_modules` (must match DSH 0.3.0-rc.2's `dsh-im`/`dsh-tools` and im-core 5.0.1).
+The runtime root defaults to `$HOME/.local/share/dsh-runtime` and can be overridden with `DSH_RUNTIME_ROOT`.
+`link-runtime.mjs` no longer extracts `app.asar`; it fails unless the runtime has the pinned rc.4 dependency matrix.
 `node_modules` is ignored by `.gitignore`.
 
-Do **not** use the PATH `dsh` (0.1.5-rc.1). The PoC runtime is the historical DSH 0.3.0-rc.2 launcher `$DSH030`
-(legacy wrapper `tools/dsh030` from the PoC workspace, **not included in this repository**; see
-[`../docs/dsh-0.3.0-launch.md`](../docs/dsh-0.3.0-launch.md), marked historical). Set `DSH030=/path/to/legacy-dsh030`
-for the reproduction commands below; after t12 lands the official `@deepseek-ai/dsh` runtime, use that instead.
+Do **not** use the PATH `dsh` (0.1.5-rc.1). Use the repository launcher `tools/dsh` (pinned Node 24.22.3 +
+@deepseek-ai/dsh 0.3.0-rc.4). `tools/dsh030` (desktop app.asar rc.2) is historical and not in this repo; see
+[`../docs/dsh-0.3.0-launch.md`](../docs/dsh-0.3.0-launch.md) and [`../docs/dsh-runtime-rc4.md`](../docs/dsh-runtime-rc4.md).
 
 ## Build an isolated DSH profile (does not touch existing profiles)
 
 ```bash
 REPO=/path/to/dept-platform                         # substitute your checkout (this machine: /home/industai/workspace/dept-platform)
 PKG="$REPO/dsh-mattermost"
-DSH030=/path/to/legacy-dsh030                    # DSH 0.3.0-rc.2 PoC launcher, not in this repo; t12 replaces it
-export DSH030_HOME=/tmp/dsh-mm-engineer/home    # any isolated, persistent home
-mkdir -p "$DSH030_HOME"
+export DSH_HOME=/tmp/dsh-mm-rc4/home               # any isolated, persistent home
+mkdir -p "$DSH_HOME"
 cd "$REPO"
 
+# 0) one-time runtime install (outside the repo)
+tools/setup-dsh-runtime.sh
+
 # 1) create the profile from the shipped web template
-"$DSH030" --profile mattermost-poc --from-default-profile web --dump-config >/dev/null
+tools/dsh --profile mattermost-poc --from-default-profile web --dump-config >/dev/null
 
 # 2) add the IM bundle first, then the local Mattermost bundle (order matters)
-"$DSH030" plugin --profile mattermost-poc add @deepseek-ai/dsh-im-bundle@0.3.0-rc.2
-"$DSH030" plugin --profile mattermost-poc add "link:$PKG"
+tools/dsh plugin --profile mattermost-poc add @deepseek-ai/dsh-im-bundle@0.3.0-rc.4
+tools/dsh plugin --profile mattermost-poc add "link:$PKG"
 
 # 3) verify composition
-"$DSH030" --profile mattermost-poc --dump-config | grep -nE "id: (im-http|im-core|im-markdown|im$|im-connector|im-connector-mattermost|mattermost-router|preset-mattermost)$"
+tools/dsh --profile mattermost-poc --dump-config | grep -nE "id: (im-http|im-core|im-markdown|im$|im-connector|im-connector-mattermost|mattermost-router|preset-mattermost)$"
 ```
 
 Expected: bundles are ordered `@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`, `@deepseek-ai/dsh-im-bundle`,
 `@local/dsh-mattermost`; `--dump-config` exits 0 and contains `im-connector-mattermost`, `mattermost-router` and
-`preset-mattermost`. With the current package this is 1511 lines in the verified test home (see `Verification evidence`
-below).
+`preset-mattermost`. With rc.4 this is 1516 lines in the verified test home (see `Verification evidence` below).
 
 ### Configuration
 
@@ -214,9 +205,9 @@ works. This is a documented PoC limitation.
 
    ```bash
    cd /path/to/dept-platform
-   DSH030_HOME=/tmp/dsh-mm-engineer/home \
+   DSH_HOME=/tmp/dsh-mm-rc4/home \
    DEPT_KB_DIR=/path/to/dept-kb \
-   "$DSH030" --profile mattermost-poc --no-open --port 0
+   tools/dsh --profile mattermost-poc --no-open --port 0
    # stdout: dsh web: http://127.0.0.1:<port>/?token=...
    ```
 
@@ -279,7 +270,21 @@ The suite uses `node:test` and needs no network or Mattermost instance:
 
 Manual end-to-end steps: [`test/e2e/README.md`](test/e2e/README.md).
 
-## Verification evidence (this implementation)
+## Verification evidence (rc.4, t12)
+
+Run in `/tmp/dsh-mm-rc4/home` (isolated `DSH_HOME`; production `~/.dsh` untouched):
+
+- `tools/dsh --version` → `0.3.0-rc.4`.
+- `tools/dsh --profile mattermost-poc --dump-config` → exit 0, **1516 lines**, empty stderr; contains
+  `im-http`, `im-core`, `im-markdown`, `im`, `im-session-commands`, `im-connector`, `im-connector-mattermost`,
+  `mattermost-router`, `preset-mattermost`.
+- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **50 tests / 50 pass / 0 fail**.
+- `tools/dsh --profile mattermost-poc --no-open --port 0`（`DEPT_KB_DIR` 指向部门库）→ 打印
+  `dsh web: http://127.0.0.1:<port>/?token=...`，stderr 为空，保持运行直到 25s timeout。
+- rc.4 的 `cordis-plugin-http` 仍复现 F1（`ctx.http.get(file:)` → 405）；`upload.integration.test.js` 仍通过，
+  说明 `uploadResource` 绕过仍生效。
+
+### Historical rc.2 evidence (kept for record)
 
 Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` untouched):
 
@@ -308,15 +313,11 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
 
 1. **No model credentials in the isolated home**: a real answer requires a configured model route/API key. Verification
    without it can only cover admission, storage, session creation and (with a mock/test fixture) outbound calls.
-2. **Local runtime link (PoC legacy)**: this branch does **not** commit `node_modules` or a `/tmp` symlink. In the PoC
-   workspace `dsh-mattermost/node_modules` pointed at `/tmp/dsh-runtime/node_modules` unpacked from the running desktop
-   AppImage; for local reproduction create a temporary link or install the declared peer dependencies. The 50 JS tests
-   were confirmed in this branch with a temporary link; t12 will provide the official DSH 0.3.0-rc.4 runtime/dependency
-   setup. If reproducing the legacy path, `node scripts/link-runtime.mjs --appdir <mount> --out /tmp/dsh-runtime` can
-   re-extract/relink (see the historical note above).
-   Note: when re-extracting `app.asar` manually, also merge `app.asar.unpacked/node_modules` (e.g. `fflate`), which the
-   real runtime resolves through the asar; the `upload.integration.test.js` test imports the real Http plugin and needs
-   that complete package tree.
+2. **Runtime install is external**: this branch does **not** commit `node_modules` or a Node binary. Run
+   `tools/setup-dsh-runtime.sh` once (outside the repo, default `$HOME/.local/share/dsh-runtime`), then
+   `cd dsh-mattermost && node scripts/link-runtime.mjs`. The script validates the pinned rc.4 dependency matrix and
+   refuses a mismatched runtime. The old desktop app.asar extraction path (`tools/dsh030`, `/tmp/dsh-runtime`) is
+   historical only and must not be used for final acceptance.
 3. **Links are dropped**: the PoC guard rejects every `<a>`/Markdown link whose target is not a file inside `outbox/`.
    The persona prompt instructs the model to cite KB paths as plain text and never write Markdown links/images; if a
    model ignores this, the whole publication is dropped (the tool result reports `failed/dropped`).

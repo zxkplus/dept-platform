@@ -1,11 +1,10 @@
 # Mattermost PoC 端到端验证步骤（t4 参考）
 
-> **分支导入说明（t11）**：本步骤保留为 PoC 历史 E2E 参考（DSH 0.3.0-rc.2）；`dsh030` 是 PoC 工作区的历史包装器，
-> **不在本仓库**，官方 DSH 0.3.0-rc.4 运行时切换由 t12 处理。以下以 `$DSH030` 表示该历史启动器，并把仓库路径指向
-> 本分支 `dept-platform/`；在 t12 完成前不要把这里的命令当作新分支生产运行方式。
-> 运行环境：独立的 `DSH030_HOME`（不要用 `/home/industai/.dsh` 或生产 profile），单独的 Mattermost 测试频道
+> **运行时（t12 更新）**：以下命令使用官方 DSH 0.3.0-rc.4 + 固定 Node 24.22.3，通过仓库 `tools/dsh` 启动
+> （安装见 `../../docs/dsh-runtime-rc4.md`）。rc.2 的桌面包装器 `dsh030` 仅作历史记录，不在本仓库、不再用于验收。
+> 运行环境：独立的 `DSH_HOME`（不要用 `/home/industai/.dsh` 或生产 profile），单独的 Mattermost 测试频道
 > `dsh-poc-test`、独立测试用户、独立 Mattermost bot 账号/token（**不要复用生产 `super-agent`**）。
-> 启动器：`$DSH030=/path/to/legacy-dsh030`（PoC 历史 DSH 0.3.0-rc.2 包装器，不在本仓库；见 `../../docs/dsh-0.3.0-launch.md`）。
+> 启动器：`tools/dsh`（固定 Node 24.22.3 + @deepseek-ai/dsh 0.3.0-rc.4；见 `../../docs/dsh-runtime-rc4.md`）。
 > 模型凭据：独立 home 的 `.credentials.yaml` 是空的；在 Bots/Models 页面或启动环境配置可用 provider/model，否则只能
 > 验证消息入库/会话，模型不会回答。
 
@@ -13,22 +12,24 @@
 
 ```bash
 cd /home/industai/workspace/dept-platform
-DSH030=/path/to/legacy-dsh030
-export DSH030_HOME=/tmp/dsh-mm-verify/home
+export DSH_HOME=/tmp/dsh-mm-verify/home
 export DEPT_KB_DIR=/home/industai/workspace/dept-kb
-mkdir -p "$DSH030_HOME"
+mkdir -p "$DSH_HOME"
+
+# 固定版官方运行时（仓库外安装）
+tools/setup-dsh-runtime.sh
 
 # 建 profile（不会改现有 profile）
-"$DSH030" --profile mattermost-poc --from-default-profile web --dump-config >/dev/null
-"$DSH030" plugin --profile mattermost-poc add @deepseek-ai/dsh-im-bundle@0.3.0-rc.2
-"$DSH030" plugin --profile mattermost-poc add link:/home/industai/workspace/dept-platform/dsh-mattermost
+tools/dsh --profile mattermost-poc --from-default-profile web --dump-config >/dev/null
+tools/dsh plugin --profile mattermost-poc add @deepseek-ai/dsh-im-bundle@0.3.0-rc.4
+tools/dsh plugin --profile mattermost-poc add link:/home/industai/workspace/dept-platform/dsh-mattermost
 
 # 组合与静态检查
-"$DSH030" --profile mattermost-poc --dump-config > /tmp/dsh-mm-verify-dump.yml
+tools/dsh --profile mattermost-poc --dump-config > /tmp/dsh-mm-verify-dump.yml
 grep -nE "id: (im-http|im-core|im-markdown|im$|im-connector|im-connector-mattermost|mattermost-router|preset-mattermost|mc-kb-tools)$" /tmp/dsh-mm-verify-dump.yml
 
 # 单元/契约测试
-cd /home/industai/workspace/dept-platform/dsh-mattermost && node --test
+cd /home/industai/workspace/dept-platform/dsh-mattermost && node scripts/link-runtime.mjs && node --test
 ```
 
 模型路由：在 profile 的 `cordis.patch.yml` 覆盖 `mattermost-router` 的 `provider`/`model`（或启动前导出
@@ -46,8 +47,8 @@ curl -s -H "Authorization: Bearer $MM_BOT_TOKEN" http://127.0.0.1:8065/api/v4/us
 
 ```bash
 cd /home/industai/workspace/dept-platform
-  DSH030_HOME=/tmp/dsh-mm-verify/home DEPT_KB_DIR=/home/industai/workspace/dept-kb \
-  "$DSH030" --profile mattermost-poc --no-open --port 0
+  DSH_HOME=/tmp/dsh-mm-verify/home DEPT_KB_DIR=/home/industai/workspace/dept-kb \
+  tools/dsh --profile mattermost-poc --no-open --port 0
 # stdout: dsh web: http://127.0.0.1:<port>/?token=...
 ```
 
@@ -67,7 +68,7 @@ cd /home/industai/workspace/dept-platform
 - bot 回复出现在该帖的线程里（Mattermost post `root_id` == 用户帖 id），不是频道主时间线；
 - 通过 `GET /api/v4/channels/<id>/posts` 或 UI 看到回复 `file_ids`/内容；
 - DSH 日志显示 session key `im:thread:mattermost:<bot user id>|<channel id>:<post id>`；
-- `$DSH030_HOME/storages/` 下出现 `im_sessions` / `im_messages` 记录（或对应 storage 文件）。
+- `$DSH_HOME/storages/` 下出现 `im_sessions` / `im_messages` 记录（或对应 storage 文件）。
 
 ## 2. 同线程续聊
 
@@ -142,8 +143,8 @@ cd /home/industai/workspace/dept-platform
 
 ## 9. 会话恢复
 
-1. 在同一线程对话后杀掉 DSH 进程（同一个 `$DSH030_HOME`）；
-2. 重新 `"$DSH030" --profile mattermost-poc --no-open --port 0`；
+1. 在同一线程对话后杀掉 DSH 进程（同一个 `$DSH_HOME`）；
+2. 重新 `tools/dsh --profile mattermost-poc --no-open --port 0`；
 3. 在同一线程再发一条 `@bot` 消息（Mattermost 线程 root 不变）。
 
 断言：

@@ -1,24 +1,27 @@
 #!/usr/bin/env node
 /**
- * Rebuild the local `node_modules` symlink for the PoC from a mounted DSH 0.3.0-rc.2 desktop AppImage.
+ * Point `dsh-mattermost/node_modules` at the pinned official DSH 0.3.0-rc.4 runtime.
  *
- * The package imports the DSH runtime packages (@deepseek-ai/*) rather than vendoring them. This script
- * extracts `node_modules` from `resources/app.asar` (following regular file entries) and overlays
- * `resources/app.asar.unpacked/node_modules` (files that the real asar runtime reads from disk, e.g. fflate),
- * then points `dsh-mattermost/node_modules` at the extracted tree.
+ * The PoC imports the @deepseek-ai/* packages instead of vendoring them. They are installed once
+ * by the repository's `tools/setup-dsh-runtime.sh` (Node 24.22.3 + @deepseek-ai/dsh@0.3.0-rc.4
+ * + @deepseek-ai/dsh-im-bundle@0.3.0-rc.4) under `$DSH_RUNTIME_ROOT`
+ * (default `~/.local/share/dsh-runtime`). This script validates those versions and creates the
+ * `dsh-mattermost/node_modules` symlink. It no longer extracts the desktop app.asar: the desktop
+ * wrapper (tools/dsh030) is kept only as historical PoC evidence.
  *
  * Usage:
- *   node scripts/link-runtime.mjs --appdir /tmp/.mount_DSH-NEpCoMOg --out /tmp/dsh-runtime
- *   # defaults: --appdir $DSH030_APPDIR or /tmp/.mount_DSH-NEpCoMOg, --out /tmp/dsh-runtime
- *
- * The AppImage mount path changes between launches; pass the current mount point or set DSH030_APPDIR.
+ *   node scripts/link-runtime.mjs
+ *   node scripts/link-runtime.mjs --runtime-root /opt/dsh-runtime
+ *   DSH_RUNTIME_ROOT=/opt/dsh-runtime npm run runtime:link
  */
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const DSH_VERSION = '0.3.0-rc.4'
 
 function flag(name, fallback) {
   const index = process.argv.indexOf(`--${name}`)
@@ -26,63 +29,49 @@ function flag(name, fallback) {
   return fallback
 }
 
-const appdir = flag('appdir', process.env.DSH030_APPDIR || '/tmp/.mount_DSH-NEpCoMOg')
-const out = path.resolve(flag('out', '/tmp/dsh-runtime'))
-const asar = path.join(appdir, 'resources', 'app.asar')
-const unpacked = path.join(appdir, 'resources', 'app.asar.unpacked', 'node_modules')
-const destModules = path.join(out, 'node_modules')
+const runtimeRoot = path.resolve(
+  flag('runtime-root', process.env.DSH_RUNTIME_ROOT || path.join(os.homedir(), '.local', 'share', 'dsh-runtime')),
+)
+const runtimeDir = path.join(runtimeRoot, `dsh-${DSH_VERSION}`)
+const sourceModules = path.join(runtimeDir, 'node_modules')
 const linkPath = path.join(packageRoot, 'node_modules')
 
-if (!fs.existsSync(asar)) {
-  console.error(`link-runtime: app.asar not found at ${asar}; pass --appdir or set DSH030_APPDIR`)
+const REQUIRED = {
+  '@deepseek-ai/cordis': '4.2.1',
+  '@deepseek-ai/cordis-plugin-http': '1.6.2',
+  '@deepseek-ai/cordis-plugin-im-core': '5.0.2',
+  '@deepseek-ai/cordis-plugin-im-markdown': '4.0.2',
+  '@deepseek-ai/satori-element': '4.0.2',
+  '@deepseek-ai/schemastery': '3.20.1',
+  '@deepseek-ai/dsh-im': DSH_VERSION,
+  '@deepseek-ai/dsh-im-connector': DSH_VERSION,
+  '@deepseek-ai/dsh-tools': DSH_VERSION,
+}
+
+function readVersion(pkg) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(sourceModules, pkg, 'package.json'), 'utf8')).version
+  } catch {
+    return undefined
+  }
+}
+
+if (!fs.existsSync(sourceModules)) {
+  console.error(`link-runtime: official runtime not found at ${sourceModules}`)
+  console.error('link-runtime: run tools/setup-dsh-runtime.sh (or pass --runtime-root / set DSH_RUNTIME_ROOT)')
   process.exit(1)
 }
 
-fs.mkdirSync(destModules, { recursive: true })
-const fd = fs.openSync(asar, 'r')
-try {
-  const head = Buffer.alloc(16)
-  fs.readSync(fd, head, 0, 16, 0)
-  const headerPickleSize = head.readUInt32LE(4)
-  const jsonLength = head.readUInt32LE(12)
-  const headerBuf = Buffer.alloc(jsonLength)
-  fs.readSync(fd, headerBuf, 0, jsonLength, 16)
-  const header = JSON.parse(headerBuf.toString('utf8'))
-  const base = 8 + headerPickleSize
-  let files = 0
-  let bytes = 0
-
-  const extract = (node, dest) => {
-    for (const [name, entry] of Object.entries(node.files ?? {})) {
-      const target = path.join(dest, name)
-      if (entry.files) {
-        fs.mkdirSync(target, { recursive: true })
-        extract(entry, target)
-        continue
-      }
-      if (entry.offset === undefined || entry.unpacked) continue
-      fs.mkdirSync(path.dirname(target), { recursive: true })
-      const data = Buffer.alloc(entry.size)
-      fs.readSync(fd, data, 0, entry.size, base + Number(entry.offset))
-      fs.writeFileSync(target, data)
-      files++
-      bytes += entry.size
-    }
-  }
-
-  if (!header.files?.node_modules) {
-    console.error('link-runtime: app.asar has no node_modules tree')
-    process.exit(1)
-  }
-  extract(header.files.node_modules, destModules)
-  console.log(`link-runtime: extracted ${files} files (${(bytes / 1024 / 1024).toFixed(1)} MiB) from ${asar}`)
-} finally {
-  fs.closeSync(fd)
+const problems = []
+for (const [pkg, expected] of Object.entries(REQUIRED)) {
+  const actual = readVersion(pkg)
+  if (actual !== expected) problems.push(`  ${pkg}: expected ${expected}, found ${actual ?? '(missing)'}`)
 }
-
-if (fs.existsSync(unpacked)) {
-  fs.cpSync(unpacked, destModules, { recursive: true, force: true })
-  console.log(`link-runtime: overlaid unpacked node_modules from ${unpacked}`)
+if (problems.length > 0) {
+  console.error(`link-runtime: runtime at ${runtimeDir} does not match the pinned DSH ${DSH_VERSION} dependency set:`)
+  console.error(problems.join('\n'))
+  console.error('link-runtime: reinstall with tools/setup-dsh-runtime.sh --force')
+  process.exit(1)
 }
 
 let current
@@ -96,5 +85,6 @@ if (current && !current.isSymbolicLink()) {
   process.exit(1)
 }
 if (current) fs.unlinkSync(linkPath)
-fs.symlinkSync(destModules, linkPath, 'dir')
-console.log(`link-runtime: ${linkPath} -> ${destModules}`)
+fs.symlinkSync(sourceModules, linkPath, 'dir')
+console.log(`link-runtime: ${linkPath} -> ${sourceModules}`)
+console.log(`link-runtime: DSH ${DSH_VERSION} (Node 24.22.3 runtime, official npm packages)`)
