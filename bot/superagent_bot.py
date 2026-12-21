@@ -463,6 +463,59 @@ def _device_tool_schemas() -> list[dict]:
                 "parameters": {"type": "object", "properties": {}, "required": []},
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_list_models",
+                "description": (
+                    "只读：列出 deploy_1 测量服务中的瓶型/配方模型概要"
+                    "（模型 ID、名称、revision、更新时间、readiness）。"
+                    "查历史检测结果前先用它按名称找 model_id。"
+                ),
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_list_runs",
+                "description": (
+                    "只读：列出某个模型在 deploy_1 的历史检测运行，按开始时间倒序。"
+                    "返回 run_id、status、step、起止时间、cycleStartedAt 和 error。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "model_id": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    },
+                    "required": ["model_id"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_get_run",
+                "description": (
+                    "只读：按 run_id 读取 deploy_1 的一次历史检测运行摘要，"
+                    "包括状态、步骤、起止时间、错误、结果数和日志数。"
+                    "可以附带最后若干条日志，便于追查历史报错。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "run_id": {"type": "string"},
+                        "tail_logs": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 50,
+                        },
+                    },
+                    "required": ["run_id"],
+                },
+            },
+        },
     ]
 
 
@@ -528,6 +581,34 @@ def execute_device_tool(
                 "device": "deploy_1",
                 "fetched_at": device_access.fetched_at(),
                 "uptime": device_access.uptime()[:2000],
+            }
+        elif name == "deploy1_list_models":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                **device_access.list_models(),
+            }
+        elif name == "deploy1_list_runs":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                **device_access.list_runs(
+                    args.get("model_id", ""), args.get("limit", 20)
+                ),
+            }
+        elif name == "deploy1_get_run":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                **device_access.get_run(
+                    args.get("run_id", ""), args.get("tail_logs", 0)
+                ),
             }
         else:
             payload = {"ok": False, "error": f"unknown device tool: {name}"}
@@ -703,11 +784,15 @@ def llm_answer(
         system += (
             "\n\n你可以只读访问部署机 deploy_1 的实时设备信息，使用工具："
             "deploy1_system_status、deploy1_docker_ps、deploy1_docker_logs、"
-            "deploy1_disk、deploy1_uptime。"
+            "deploy1_disk、deploy1_uptime；也可以用 deploy1_list_models、"
+            "deploy1_list_runs、deploy1_get_run 查询历史配方与检测结果。"
             "这些工具只能只读查询；不能重启、升级或修改容器，不能改配置、写文件，"
             "也不能执行任意命令。"
             "当问题涉及 deploy_1 当前状态、服务版本、容器健康、磁盘、日志或实时相机状态时，"
             "先调用工具查实时数据；dept-kb 中关于 deploy_1 的记录可能是历史，不能当作当前状态。"
+            "当问题涉及某天、某个瓶型的历史运行或报错时，先用 deploy1_list_models 找到 model_id，"
+            "再用 deploy1_list_runs 找到 run_id，必要时用 deploy1_get_run 读取运行详情；"
+            "不要因为当前 /system/status 只有实时数据就断言历史记录不可查。"
             "引用设备证据时写明工具名、deploy_1 和查询时间。"
         )
     user = ""

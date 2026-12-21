@@ -30,7 +30,7 @@ answers.
 ### Read-only deploy_1 access
 
 When `DEPLOY1_HOST` is configured, the bot can inspect the deploy_1
-measurement machine through five read-only tools:
+measurement machine through these read-only tools:
 
 - `deploy1_system_status`: the live `/api/measurement/v1/system/status` JSON
 - `deploy1_docker_ps`: container name, status, and image on deploy_1
@@ -38,12 +38,18 @@ measurement machine through five read-only tools:
   `profilometer-measurement` or `measure-v2`
 - `deploy1_disk`: `df -h / /data`
 - `deploy1_uptime`: uptime and load
+- `deploy1_list_models`: measurement-model summaries (id, name, revision, readiness)
+- `deploy1_list_runs`: historical runs for a model, newest first
+- `deploy1_get_run`: one historical run summary, optionally with the last
+  `tail_logs` entries
 
 The bot uses the existing Indust_1 SSH identity (`DEPLOY1_SSH_KEY`, default
 `ssh` identity search). It only runs fixed read-only commands; it cannot
 restart/update containers, change config, write files, or run arbitrary shell
 commands. Containers eligible for log reads are explicitly allowlisted. The
-live status call bypasses local HTTP proxy settings.
+live status/history calls use the measurement HTTP API and bypass local HTTP
+proxy settings. Historical run payloads are summarized before being returned
+to the model so a multi-megabyte run document is not sent in full.
 
 Environment:
 

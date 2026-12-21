@@ -10,15 +10,25 @@ tool, no write operation, and no upload/restart path.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import requests
 
 
 DEVICE_CONTAINERS = ("profilometer-measurement", "measure-v2")
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
+
+
+def _validate_id(value: Any, label: str) -> str:
+    text = str(value or "").strip()
+    if not ID_RE.fullmatch(text):
+        raise DeviceAccessError(f"{label} is not a valid identifier")
+    return text
 
 
 class DeviceAccessError(Exception):
@@ -70,19 +80,106 @@ class DeviceAccess:
         return result.stdout
 
     def system_status(self) -> dict:
+        data = self._http_get("/system/status")
+        if not isinstance(data, dict):
+            raise DeviceAccessError("deploy_1 system/status returned non-object JSON")
+        return data
+
+    def _http_get(self, path: str) -> Any:
         session = requests.Session()
         session.trust_env = False  # deploy_1 is on the LAN; do not use local proxy
         try:
             response = session.get(
-                self.http_base.rstrip("/") + "/system/status", timeout=15
+                self.http_base.rstrip("/") + path, timeout=20
             )
             response.raise_for_status()
-            data = response.json()
+            return response.json()
         except Exception as exc:  # noqa: BLE001 - surface a concise tool error
-            raise DeviceAccessError(f"deploy_1 system/status failed: {exc}") from exc
+            raise DeviceAccessError(f"deploy_1 HTTP read failed: {exc}") from exc
+
+    def list_models(self) -> dict:
+        data = self._http_get("/machine-mvp/models")
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise DeviceAccessError("deploy_1 models response has no items list")
+        summaries = []
+        for model in items:
+            if not isinstance(model, dict):
+                continue
+            summaries.append(
+                {
+                    "id": model.get("id"),
+                    "name": model.get("name"),
+                    "revision": model.get("revision"),
+                    "updatedAt": model.get("updatedAt"),
+                    "measurementReadiness": model.get("measurementReadiness"),
+                }
+            )
+        return {"total": len(summaries), "items": summaries}
+
+    def list_runs(self, model_id: Any, limit: int = 20) -> dict:
+        model = _validate_id(model_id, "model_id")
+        try:
+            max_items = max(1, min(int(limit), 100))
+        except (TypeError, ValueError) as exc:
+            raise DeviceAccessError("limit must be an integer") from exc
+        data = self._http_get("/machine-mvp/models/" + model + "/runs")
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise DeviceAccessError("deploy_1 runs response has no items list")
+        runs = [item for item in items if isinstance(item, dict)]
+        runs.sort(key=lambda item: str(item.get("startedAt") or ""), reverse=True)
+        summaries = []
+        for run in runs[:max_items]:
+            summaries.append(
+                {
+                    "id": run.get("id"),
+                    "status": run.get("status"),
+                    "step": run.get("step"),
+                    "startedAt": run.get("startedAt"),
+                    "finishedAt": run.get("finishedAt"),
+                    "cycleStartedAt": run.get("cycleStartedAt"),
+                    "error": (str(run.get("error") or "")[:600] or None),
+                }
+            )
+        return {"model_id": model, "total": len(runs), "items": summaries}
+
+    def get_run(self, run_id: Any, tail_logs: int = 0) -> dict:
+        run = _validate_id(run_id, "run_id")
+        try:
+            log_tail = max(0, min(int(tail_logs or 0), 50))
+        except (TypeError, ValueError) as exc:
+            raise DeviceAccessError("tail_logs must be an integer") from exc
+        data = self._http_get("/machine-mvp/runs/" + run)
         if not isinstance(data, dict):
-            raise DeviceAccessError("deploy_1 system/status returned non-object JSON")
-        return data
+            raise DeviceAccessError("deploy_1 run response is not an object")
+        results = data.get("results")
+        logs = data.get("logs")
+        summary: dict[str, Any] = {
+            "id": data.get("id"),
+            "modelID": data.get("modelID"),
+            "mode": data.get("mode"),
+            "action": data.get("action"),
+            "status": data.get("status"),
+            "step": data.get("step"),
+            "startedAt": data.get("startedAt"),
+            "finishedAt": data.get("finishedAt"),
+            "cycleStartedAt": data.get("cycleStartedAt"),
+            "error": (str(data.get("error") or "")[:2000] or None),
+            "completionWritten": data.get("completionWritten"),
+            "results_count": len(results) if isinstance(results, list) else 0,
+            "logs_count": len(logs) if isinstance(logs, list) else 0,
+            "stages": data.get("stages"),
+        }
+        if isinstance(results, list) and results:
+            serialized = str(results)
+            if len(serialized) <= 8000:
+                summary["results"] = results
+            else:
+                summary["results_note"] = "结果过大，已只保留 results_count"
+        if isinstance(logs, list) and log_tail:
+            summary["logs_tail"] = logs[-log_tail:]
+        return summary
 
     def docker_ps(self) -> str:
         return self._ssh(
