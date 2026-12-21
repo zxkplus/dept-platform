@@ -43,6 +43,14 @@ from identity import (
 from isolation import IsolationError, ensure_department_kb, is_inside_root
 from code_access import CODE_REPOS, CodeAccess, CodeAccessError, code_access_from_env
 from chat_files import ChatAttachment, extract_text, prepare_image_data_url
+from code_runner import (
+    CodeRunnerError,
+    GeneratedImage,
+    PythonSandbox,
+    cleanup_artifacts,
+    code_artifacts,
+    code_runner_from_env,
+)
 from device_access import (
     DEVICE_CONTAINERS,
     DeviceAccess,
@@ -324,6 +332,34 @@ def _code_tool_schemas() -> list[dict]:
     ]
 
 
+def _code_runner_tool_schemas() -> list[dict]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "execute_python",
+                "description": (
+                    "在隔离的 Python 沙箱里运行代码，用于计算和生成示意图/图表。"
+                    "沙箱无网络、只读根文件系统，只有当前工作目录可写。"
+                    "可用 numpy、matplotlib、Pillow；matplotlib 已设置 Agg 后端和中文字体"
+                    "（WenQuanYi Zen Hei）。要发送图片时，把 PNG/JPG/WebP 保存到当前目录"
+                    "（如 plt.savefig('region.png') 或 Image.save('region.png')）；"
+                    "在群聊中，本次调用生成的图片会自动附到 Super-agent 的最终回答。"
+                    "不要把图片写到子目录，不要尝试联网或读取主机文件。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": {"type": "string"},
+                        "timeout": {"type": "integer", "minimum": 1, "maximum": 30},
+                    },
+                    "required": ["code"],
+                },
+            },
+        }
+    ]
+
+
 def _tool_activity_text(name: str, raw_args: str) -> str:
     try:
         args = json.loads(raw_args or "{}")
@@ -339,6 +375,8 @@ def _tool_activity_text(name: str, raw_args: str) -> str:
         return f"list_code_files({args.get('repo', '?')}:{args.get('prefix', '')})"
     if name == "repo_info":
         return f"repo_info({args.get('repo', 'all')})"
+    if name == "execute_python":
+        return "execute_python()"
     if name == "deploy1_docker_logs":
         return (
             "deploy1_docker_logs("
@@ -826,13 +864,49 @@ def execute_device_tool(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def execute_python_tool(code_runner: PythonSandbox, raw_args: str) -> str:
+    try:
+        args = json.loads(raw_args or "{}")
+    except (json.JSONDecodeError, TypeError) as exc:
+        return json.dumps(
+            {"ok": False, "error": f"invalid JSON arguments: {exc}"},
+            ensure_ascii=False,
+        )
+    if not isinstance(args, dict):
+        return json.dumps(
+            {"ok": False, "error": "arguments must be a JSON object"},
+            ensure_ascii=False,
+        )
+    try:
+        result = code_runner.run(args.get("code"), args.get("timeout"))
+        payload = {"ok": True, "tool": "execute_python", **result}
+    except (CodeRunnerError, ValueError, TypeError) as exc:
+        payload = {"ok": False, "tool": "execute_python", "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - tool failure must go back to the model
+        LOG.exception("code runner failed")
+        payload = {
+            "ok": False,
+            "tool": "execute_python",
+            "error": f"code runner failed: {exc}",
+        }
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def execute_tool(
     code_access: CodeAccess | None,
     device_access: DeviceAccess | None,
+    code_runner: PythonSandbox | None,
     name: str,
     raw_args: str,
     allow_device_write: bool = False,
 ) -> str:
+    if name == "execute_python":
+        if code_runner is None:
+            return json.dumps(
+                {"ok": False, "error": "code sandbox is not configured"},
+                ensure_ascii=False,
+            )
+        return execute_python_tool(code_runner, raw_args)
     if name.startswith("deploy1_"):
         if device_access is None:
             return json.dumps(
@@ -927,6 +1001,7 @@ def llm_answer(
     on_activity: Callable[[str], None] | None = None,
     attachments: list[ChatAttachment] | None = None,
     device_access: DeviceAccess | None = None,
+    code_runner: PythonSandbox | None = None,
     allow_device_write: bool = False,
 ) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
@@ -957,7 +1032,7 @@ def llm_answer(
 
     system = (
         "你是工业事业部的 Super-agent，负责基于部门知识库 dept-kb 回答问题。"
-        "回答依据只能是用户消息中提供的编号资料、聊天附件，以及工具返回的源码、设备数据或模型修改结果；"
+        "回答依据只能是用户消息中提供的编号资料、聊天附件，以及工具返回的源码、设备数据、模型修改结果或生成的图片；"
         "不要编造资料里没有的数字、接口、责任人、日期或结论。"
         "回答要简洁、中文，先给结论，再给依据或下一步。引用资料时用 [1]、[2] 这样的编号。"
         "引用聊天附件时用 [A1]、[A2] 这样的编号。"
@@ -990,6 +1065,17 @@ def llm_answer(
                 system += "\n当前只读代码镜像 HEAD：" + repo_versions + "。"
         except CodeAccessError as exc:
             LOG.warning("could not read repo versions: %s", exc)
+    if code_runner is not None:
+        system += (
+            "\n\n你可以使用 execute_python 在隔离 Python 沙箱里运行代码，用来计算和生成"
+            "示意图、图表等图片。沙箱有 numpy、matplotlib、Pillow，matplotlib 已设置 Agg 后端"
+            "和 WenQuanYi Zen Hei 中文字体；没有网络，只有当前工作目录可写。"
+            "当用户要求画示意图、可视化区域、画图或需要生成图片时，直接写代码并把 PNG/JPG/WebP"
+            "保存到当前目录（例如 plt.savefig('region.png') 或 Image.save('region.png')）；"
+            "在群聊回复中，本次生成的图片会自动附到你的最终回答，不要把“不能生成图片”当作理由。"
+            "回复中可以说明图片内容；不要尝试绕过沙箱、读取主机文件、密钥或访问网络。"
+            "低价值的小计算不必为此写代码，只有在确实需要计算/出图时使用。"
+        )
     if device_access is not None:
         system += (
             "\n\n你可以访问部署机 deploy_1 的实时设备和历史检测数据，使用工具："
@@ -1067,6 +1153,8 @@ def llm_answer(
         tool_schemas.extend(_code_tool_schemas())
     if device_access is not None:
         tool_schemas.extend(_device_tool_schemas(allow_device_write))
+    if code_runner is not None:
+        tool_schemas.extend(_code_runner_tool_schemas())
     tools_enabled = bool(tool_schemas)
 
     payload = {
@@ -1142,6 +1230,7 @@ def llm_answer(
                     result_text = execute_tool(
                         code_access,
                         device_access,
+                        code_runner,
                         name,
                         raw_args,
                         allow_device_write=allow_device_write,
@@ -1214,6 +1303,10 @@ def answer_question(
         directory = load_directory(kb_root)
     code_access = code_access_from_env()
     device_access = device_access_from_env()
+    code_runner = code_runner_from_env()
+    if code_runner is not None and not code_runner.available():
+        LOG.warning("code sandbox image is unavailable: %s", code_runner.image)
+        code_runner = None
     allow_device_write = bool(
         device_access is not None
         and user_id
@@ -1229,7 +1322,13 @@ def answer_question(
             on_retrieved([doc for _, doc in hits])
         except Exception:  # noqa: BLE001 - UI callback must not kill answering
             LOG.exception("retrieval progress callback failed")
-    if not hits and code_access is None and device_access is None and not attachments:
+    if (
+        not hits
+        and code_access is None
+        and device_access is None
+        and code_runner is None
+        and not attachments
+    ):
         answer = no_match_answer(kb_root)
         return answer + ("\n\n" + peer_block if peer_block else "")
 
@@ -1242,6 +1341,7 @@ def answer_question(
         on_activity=on_activity,
         attachments=attachments,
         device_access=device_access,
+        code_runner=code_runner,
         allow_device_write=allow_device_write,
     )
     if not answer:
@@ -1284,6 +1384,8 @@ def answer_question(
         basis_parts.append(
             "deploy_1 模型/配方读写" if allow_device_write else "deploy_1 只读设备访问"
         )
+    if code_runner is not None:
+        basis_parts.append("隔离 Python 沙箱")
     if attachments:
         basis_parts.append("聊天附件")
     basis = "、".join(basis_parts)
@@ -1397,6 +1499,33 @@ class MattermostBot:
         )
         response.raise_for_status()
         return response.json() if response.content else None
+
+    def _upload_images(
+        self, channel_id: str, images: list[GeneratedImage]
+    ) -> list[str]:
+        file_ids: list[str] = []
+        for image in images:
+            try:
+                with image.path.open("rb") as handle:
+                    response = requests.post(
+                        self.url + "/api/v4/files",
+                        headers=self.headers,
+                        data={"channel_id": channel_id},
+                        files={"files": (image.name, handle, image.mime_type)},
+                        timeout=90,
+                    )
+                response.raise_for_status()
+                infos = response.json().get("file_infos") or []
+                if not infos or not infos[0].get("id"):
+                    raise RuntimeError(
+                        f"upload returned no file id for {image.name}"
+                    )
+            except Exception:
+                LOG.exception("failed to upload generated image %s", image.name)
+                continue
+            file_ids.append(str(infos[0]["id"]))
+            LOG.info("uploaded generated image %s (%s)", image.name, infos[0]["id"])
+        return file_ids
 
     def connect_identity(self) -> None:
         me = self._api("GET", "/api/v4/users/me")
@@ -1723,7 +1852,12 @@ class MattermostBot:
 
         def on_activity(activity: str) -> None:
             prefix = retrieved_prefix or "📚 未检索到直接相关的部门资料。\n\n"
-            label = "🛠 正在查 deploy_1：" if activity.startswith("deploy1_") else "🛠 正在查代码："
+            if activity.startswith("execute_python"):
+                label = "🛠 正在运行代码："
+            elif activity.startswith("deploy1_"):
+                label = "🛠 正在查 deploy_1："
+            else:
+                label = "🛠 正在查代码："
             edit_progress(prefix + label + activity + "\n\n", force=True)
 
         attachments: list[ChatAttachment] = []
@@ -1739,30 +1873,84 @@ class MattermostBot:
         except Exception:
             LOG.exception("failed to collect chat attachments")
 
+        artifact_token = code_artifacts.set([])
+        generated: list[GeneratedImage] = []
         try:
-            answer = answer_question(
-                question,
-                self.kb_root,
-                user_id=post.get("user_id"),
-                directory=load_directory(self.kb_root),
-                on_retrieved=on_retrieved,
-                on_text=on_text,
-                on_activity=on_activity,
-                attachments=attachments,
-            )
-        except Exception:
-            LOG.exception("failed to answer question")
-            answer = "抱歉，我处理这个问题时出错了。请稍后再试，或把问题发给 Owner。"
-
-        if not edit_progress(answer, force=True):
             try:
-                self._api(
-                    "POST",
-                    "/api/v4/posts",
-                    json=build_reply_payload(post, answer),
+                answer = answer_question(
+                    question,
+                    self.kb_root,
+                    user_id=post.get("user_id"),
+                    directory=load_directory(self.kb_root),
+                    on_retrieved=on_retrieved,
+                    on_text=on_text,
+                    on_activity=on_activity,
+                    attachments=attachments,
                 )
             except Exception:
-                LOG.exception("failed to send answer")
+                LOG.exception("failed to answer question")
+                answer = "抱歉，我处理这个问题时出错了。请稍后再试，或把问题发给 Owner。"
+        finally:
+            generated = list(code_artifacts.get() or [])
+            code_artifacts.reset(artifact_token)
+
+        file_ids: list[str] = []
+        if generated:
+            try:
+                file_ids = self._upload_images(
+                    str(post.get("channel_id") or ""), generated
+                )
+            except Exception:
+                LOG.exception("failed to upload generated images")
+                file_ids = []
+
+        try:
+            if file_ids:
+                attached = False
+                if status_id:
+                    try:
+                        self._api(
+                            "PUT",
+                            "/api/v4/posts/" + status_id + "/patch",
+                            json={"message": answer, "file_ids": file_ids},
+                        )
+                        attached = True
+                    except Exception:
+                        LOG.exception("failed to attach images to progress post")
+                if not attached:
+                    try:
+                        payload = build_reply_payload(post, answer)
+                        payload["file_ids"] = file_ids
+                        self._api("POST", "/api/v4/posts", json=payload)
+                        if status_id:
+                            try:
+                                self._api("DELETE", "/api/v4/posts/" + status_id)
+                            except Exception:
+                                LOG.exception(
+                                    "failed to delete progress post after image reply"
+                                )
+                    except Exception:
+                        LOG.exception("failed to send answer with images")
+                        if not edit_progress(answer, force=True):
+                            try:
+                                self._api(
+                                    "POST",
+                                    "/api/v4/posts",
+                                    json=build_reply_payload(post, answer),
+                                )
+                            except Exception:
+                                LOG.exception("failed to send answer")
+            elif not edit_progress(answer, force=True):
+                try:
+                    self._api(
+                        "POST",
+                        "/api/v4/posts",
+                        json=build_reply_payload(post, answer),
+                    )
+                except Exception:
+                    LOG.exception("failed to send answer")
+        finally:
+            cleanup_artifacts(generated)
 
     def run(self) -> None:
         self.connect_identity()

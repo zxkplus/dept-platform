@@ -67,6 +67,16 @@ Super-agent bot 已在 `bot/` 中实现；部门知识库和设备端诊断作�
 `.env*`、`.pem`、`.key`、`id_rsa` 等敏感文件名会被拒读。该能力不授予编辑、
 提交、运行命令或写配置的权限。
 
+### 代码绘图与图片回复
+
+设置 `SUPERAGENT_CODE_SANDBOX=1` 并构建
+`docker build -t superagent-code-sandbox:latest bot/sandbox` 后，
+`@super-agent` 可使用 `execute_python` 工具运行受限的 Python 代码，生成
+示意图、图表等图片。沙箱容器无网络、根文件系统只读，只挂载一个临时目录，
+并限制内存、CPU、进程数和执行时间；可用 numpy、matplotlib、Pillow，已配置
+中文字体。本次调用生成的 PNG/JPG/WebP 会自动附到该次回答，不需要用户再
+手动上传。它仍然没有通用 shell；只读代码访问与代码执行是两条独立路径。
+
 bot 还会读取私有 `dept-kb/people/` 中登记的职业标签，按提问者方向调整回答重点，
 并从名册中推荐可咨询的同事。**职业标签只用于个性化推荐，不是权限**；权限角色
 （知识库 `owner` / `editor` / `member`）与 Mattermost 原生管理员角色分开设计。

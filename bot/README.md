@@ -130,6 +130,30 @@ are blocked. There is no write method, no shell, no git mutation, and no
 environment-variable access via this module. Mirrors are refreshed out of
 band; the bot only sees the checked-out commit.
 
+### Sandboxed Python and image replies
+
+Set `SUPERAGENT_CODE_SANDBOX=1` and build the sandbox image once:
+
+```bash
+docker build -t superagent-code-sandbox:latest bot/sandbox
+```
+
+The model then receives an `execute_python` tool. Each call runs in a
+one-shot Docker container with no network, a read-only root filesystem, a
+temporary work directory mounted writable, and limits on memory, CPU, PIDs
+and wall-clock time. The image contains Python 3.11, numpy, matplotlib,
+Pillow and the WenQuanYi Zen Hei CJK font; matplotlib is configured for the
+Agg backend. There is no host mount other than the temporary work directory
+and no environment variable is forwarded. Generated PNG/JPG/JPEG/WebP/GIF
+images (up to six per call) are validated and uploaded to Mattermost; the
+final answer post gets their `file_ids`. Intermediate progress posts show
+`🛠 正在运行代码：execute_python()`. `stdout` and `stderr` are truncated before
+they are returned to the model.
+
+The sandbox still does not provide a shell, host file access, network access
+or secrets. It is independent of the read-only source mirrors in
+`code_access.py`.
+
 Required environment (kept outside Git):
 
 - `MATTERMOST_URL`
@@ -138,6 +162,9 @@ Required environment (kept outside Git):
 - `MATTERMOST_CHANNEL_ID` (optional comma-separated allowlist)
 - `DEPT_KB_DIR`
 - `DEPT_CODE_DIR` (optional; read-only source mirrors, e.g. `~/workspace/dept-code`)
+- `SUPERAGENT_CODE_SANDBOX` (optional; `1` enables `execute_python`)
+- `CODE_SANDBOX_IMAGE` (optional; default `superagent-code-sandbox:latest`)
+- `CODE_SANDBOX_TIMEOUT` (optional; default `20` seconds, maximum `30`)
 - `KB_WEB_BASE_URL` (optional; used to build links to knowledge articles)
 - `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` (optional; without them the bot
   falls back to an extractive answer)
