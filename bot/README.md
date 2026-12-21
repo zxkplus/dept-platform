@@ -5,6 +5,14 @@ searches the local `dept-kb` Markdown knowledge base, and answers mentions with
 source citations. A mention in the channel timeline gets a channel-timeline
 reply; a mention inside an existing thread gets its reply in that thread.
 
+### New member welcome
+
+When Mattermost emits a `user_added` WebSocket event for a human member added
+to an allowed channel, the bot posts a welcome message in that channel at the
+top level. The message @-mentions the new member and introduces the bot's
+usage, citation behavior, and current limits. Bot accounts are ignored, and
+each user is welcomed at most once per bot process.
+
 ### Visible progress and streaming
 
 For each accepted mention the bot posts one placeholder in the same channel (or

@@ -712,6 +712,18 @@ def build_typing_payload(post: dict) -> dict:
     return payload
 
 
+def build_welcome_message(username: str, channel_name: str) -> str:
+    return (
+        f"@{username} 你好，欢迎加入「{channel_name}」！"
+        "我是 Super-agent，部门知识库 `dept-kb` 的机器人助理。\n\n"
+        "我的用法：在这个频道里输入 `@super-agent 你的问题`。"
+        "我会检索 `dept-kb`，回答时附上来源链接，并回复在你提问的线程里。\n\n"
+        "当前是只读问答阶段，知识库技术资料还在补充；"
+        "资料不足时我会直接说明，不编造。你可以先试：`@super-agent 这个平台怎么用`。\n\n"
+        "另外，群里请不要发送密码、token 等敏感信息。"
+    )
+
+
 class TypingIndicator:
     """Publish Mattermost's native 'is typing…' event while an answer is built."""
 
@@ -767,6 +779,7 @@ class MattermostBot:
         self.headers = {"Authorization": "Bearer " + self.token}
         self.user_id = ""
         self.seen_posts: set[str] = set()
+        self.greeted_users: set[str] = set()
 
         if not self.token:
             raise RuntimeError("MATTERMOST_BOT_TOKEN is not set")
@@ -826,6 +839,47 @@ class MattermostBot:
             self._answer_with_progress(post, question)
         finally:
             typing.stop()
+
+    def handle_user_added(self, event: dict) -> None:
+        """Welcome a newly added human member in the pilot channel."""
+        data = event.get("data") or {}
+        broadcast = event.get("broadcast") or {}
+        channel_id = broadcast.get("channel_id") or ""
+        user_id = data.get("user_id") or ""
+        if not channel_id or not user_id or user_id == self.user_id:
+            return
+        if self.allowed_channels and channel_id not in self.allowed_channels:
+            return
+        if user_id in self.greeted_users:
+            return
+        try:
+            user = self._api("GET", "/api/v4/users/" + user_id)
+            if not isinstance(user, dict) or user.get("id") != user_id:
+                return
+            if user.get("is_bot") or user.get("id") == self.user_id:
+                return
+            channel = self._api("GET", "/api/v4/channels/" + channel_id)
+            channel_name = (
+                (channel or {}).get("display_name") or "本频道"
+            )
+            username = user.get("username") or "新成员"
+            self._api(
+                "POST",
+                "/api/v4/posts",
+                json={
+                    "channel_id": channel_id,
+                    "message": build_welcome_message(username, channel_name),
+                },
+            )
+            self.greeted_users.add(user_id)
+            LOG.info(
+                "welcomed new member @%s (%s) in %s",
+                username,
+                user_id,
+                channel_id,
+            )
+        except Exception:
+            LOG.exception("failed to welcome new member %s", user_id)
 
     def _answer_with_progress(self, post: dict, question: str) -> None:
         status_id = None
@@ -938,7 +992,11 @@ class MattermostBot:
                         event = json.loads(raw)
                     except json.JSONDecodeError:
                         continue
-                    if event.get("event") != "posted":
+                    event_type = event.get("event")
+                    if event_type == "user_added":
+                        self.handle_user_added(event)
+                        continue
+                    if event_type != "posted":
                         continue
                     data = event.get("data") or {}
                     try:
