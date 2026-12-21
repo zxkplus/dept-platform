@@ -43,6 +43,12 @@ from identity import (
 from isolation import IsolationError, ensure_department_kb, is_inside_root
 from code_access import CODE_REPOS, CodeAccess, CodeAccessError, code_access_from_env
 from chat_files import ChatAttachment, extract_text
+from device_access import (
+    DEVICE_CONTAINERS,
+    DeviceAccess,
+    DeviceAccessError,
+    device_access_from_env,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -332,6 +338,14 @@ def _tool_activity_text(name: str, raw_args: str) -> str:
         return f"list_code_files({args.get('repo', '?')}:{args.get('prefix', '')})"
     if name == "repo_info":
         return f"repo_info({args.get('repo', 'all')})"
+    if name == "deploy1_docker_logs":
+        return (
+            "deploy1_docker_logs("
+            + str(args.get("container", "?"))
+            + ")"
+        )
+    if name.startswith("deploy1_"):
+        return name
     return f"{name}(…)"
 
 
@@ -387,6 +401,163 @@ def execute_code_tool(code_access: CodeAccess, name: str, raw_args: str) -> str:
         LOG.exception("code tool %s failed", name)
         payload = {"ok": False, "error": f"tool failed: {exc}"}
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _device_tool_schemas() -> list[dict]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_system_status",
+                "description": (
+                    "只读：查询 deploy_1 测量服务 /api/measurement/v1/system/status。"
+                    "返回服务版本、数据库状态、相机状态等实时数据。"
+                ),
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_docker_ps",
+                "description": (
+                    "只读：列出 deploy_1 上的 Docker 容器，格式为 名称|状态|镜像。"
+                ),
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_docker_logs",
+                "description": (
+                    "只读：读取 deploy_1 上指定测量服务容器最近若干行带时间戳的日志。"
+                    "只能读取已允许的两个业务容器；这是排查现场问题的主要入口。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "container": {
+                            "type": "string",
+                            "enum": list(DEVICE_CONTAINERS),
+                        },
+                        "tail": {"type": "integer", "minimum": 1, "maximum": 200},
+                    },
+                    "required": ["container"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_disk",
+                "description": "只读：查看 deploy_1 的根分区与 /data 磁盘使用情况。",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_uptime",
+                "description": "只读：查看 deploy_1 的运行时间和负载。",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+    ]
+
+
+def execute_device_tool(
+    device_access: DeviceAccess, name: str, raw_args: str
+) -> str:
+    """Run one allowlisted read-only deploy_1 tool and return JSON for the LLM."""
+
+    try:
+        args = json.loads(raw_args or "{}")
+    except (json.JSONDecodeError, TypeError) as exc:
+        return json.dumps(
+            {"ok": False, "error": f"invalid JSON arguments: {exc}"},
+            ensure_ascii=False,
+        )
+    if not isinstance(args, dict):
+        return json.dumps(
+            {"ok": False, "error": "arguments must be a JSON object"},
+            ensure_ascii=False,
+        )
+
+    try:
+        if name == "deploy1_system_status":
+            data = device_access.system_status()
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                "data": data,
+            }
+        elif name == "deploy1_docker_ps":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                "containers": device_access.docker_ps()[:12000],
+            }
+        elif name == "deploy1_docker_logs":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                "container": args.get("container", ""),
+                "logs": device_access.docker_logs(
+                    args.get("container", ""), args.get("tail", 80)
+                )[:20000],
+            }
+        elif name == "deploy1_disk":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                "df": device_access.disk()[:6000],
+            }
+        elif name == "deploy1_uptime":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                "uptime": device_access.uptime()[:2000],
+            }
+        else:
+            payload = {"ok": False, "error": f"unknown device tool: {name}"}
+    except (DeviceAccessError, ValueError, TypeError) as exc:
+        payload = {"ok": False, "tool": name, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - tool failure must go back to the model
+        LOG.exception("device tool %s failed", name)
+        payload = {"ok": False, "tool": name, "error": f"tool failed: {exc}"}
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def execute_tool(
+    code_access: CodeAccess | None,
+    device_access: DeviceAccess | None,
+    name: str,
+    raw_args: str,
+) -> str:
+    if name.startswith("deploy1_"):
+        if device_access is None:
+            return json.dumps(
+                {"ok": False, "error": "deploy_1 access is not configured"},
+                ensure_ascii=False,
+            )
+        return execute_device_tool(device_access, name, raw_args)
+    if code_access is None:
+        return json.dumps(
+            {"ok": False, "error": "code access is not configured"},
+            ensure_ascii=False,
+        )
+    return execute_code_tool(code_access, name, raw_args)
 
 
 def _stream_chat_round(
@@ -465,6 +636,7 @@ def llm_answer(
     code_access: CodeAccess | None = None,
     on_activity: Callable[[str], None] | None = None,
     attachments: list[ChatAttachment] | None = None,
+    device_access: DeviceAccess | None = None,
 ) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     base_url = os.getenv("LLM_BASE_URL", "").strip()
@@ -492,7 +664,7 @@ def llm_answer(
 
     system = (
         "你是工业事业部的 Super-agent，负责基于部门知识库 dept-kb 回答问题。"
-        "回答依据只能是用户消息中提供的编号资料、聊天附件，以及只读代码工具返回的源码；"
+        "回答依据只能是用户消息中提供的编号资料、聊天附件，以及只读工具返回的源码或设备数据；"
         "不要编造资料里没有的数字、接口、责任人、日期或结论。"
         "回答要简洁、中文，先给结论，再给依据或下一步。引用资料时用 [1]、[2] 这样的编号。"
         "引用聊天附件时用 [A1]、[A2] 这样的编号。"
@@ -524,11 +696,29 @@ def llm_answer(
                 system += "\n当前只读代码镜像 HEAD：" + repo_versions + "。"
         except CodeAccessError as exc:
             LOG.warning("could not read repo versions: %s", exc)
+    if device_access is not None:
+        system += (
+            "\n\n你可以只读访问部署机 deploy_1 的实时设备信息，使用工具："
+            "deploy1_system_status、deploy1_docker_ps、deploy1_docker_logs、"
+            "deploy1_disk、deploy1_uptime。"
+            "这些工具只能只读查询；不能重启、升级或修改容器，不能改配置、写文件，"
+            "也不能执行任意命令。"
+            "当问题涉及 deploy_1 当前状态、服务版本、容器健康、磁盘、日志或实时相机状态时，"
+            "先调用工具查实时数据；dept-kb 中关于 deploy_1 的记录可能是历史，不能当作当前状态。"
+            "引用设备证据时写明工具名、deploy_1 和查询时间。"
+        )
     user = ""
     if identity_context is not None:
         user += identity_context.prompt + "\n\n"
     user += f"问题：{query}\n\n资料：\n\n"
     user += "\n\n".join(source_blocks) if source_blocks else "（dept-kb 没有检索到相关条目）"
+    tool_schemas: list[dict] = []
+    if code_access is not None:
+        tool_schemas.extend(_code_tool_schemas())
+    if device_access is not None:
+        tool_schemas.extend(_device_tool_schemas())
+    tools_enabled = bool(tool_schemas)
+
     payload = {
         "model": model,
         "messages": [
@@ -536,13 +726,13 @@ def llm_answer(
             {"role": "user", "content": user},
         ],
         "temperature": 0.2,
-        # Code/tool rounds carry hidden reasoning plus tool payloads; give the
-        # final plain answer enough room to finish instead of cutting mid-word.
-        "max_tokens": 2000 if code_access is not None else 800,
+        # Tool rounds carry hidden reasoning plus tool payloads; give the final
+        # plain answer enough room to finish instead of cutting mid-word.
+        "max_tokens": 2000 if tools_enabled else 800,
     }
     try:
         url = base_url.rstrip("/") + "/chat/completions"
-        if code_access is None:
+        if not tools_enabled:
             if on_text is not None:
                 result = _stream_chat_round(url, api_key, payload, on_text)
                 return (result[0] or None) if result is not None else None
@@ -565,7 +755,7 @@ def llm_answer(
         for attempt in range(MAX_CODE_TOOL_ROUNDS + 4):
             use_tools = tool_rounds > 0 and not force_plain
             round_payload = {**payload, "messages": messages}
-            round_payload["tools"] = _code_tool_schemas()
+            round_payload["tools"] = tool_schemas
             round_payload["tool_choice"] = "auto" if use_tools else "none"
             result = _stream_chat_round(url, api_key, round_payload, on_text)
             if result is None:
@@ -587,19 +777,21 @@ def llm_answer(
                     assistant_message["reasoning_content"] = reasoning
                 messages.append(assistant_message)
                 for call_index, call in enumerate(tool_calls):
-                    call_id = call.get("id") or f"code_call_{attempt}_{call_index}"
+                    call_id = call.get("id") or f"tool_call_{attempt}_{call_index}"
                     call["id"] = call_id
                     function = call.get("function") or {}
                     name = function.get("name") or ""
                     raw_args = function.get("arguments") or "{}"
                     activity = _tool_activity_text(name, raw_args)
-                    LOG.info("code tool call: %s", activity[:250])
+                    LOG.info("tool call: %s", activity[:250])
                     if on_activity is not None:
                         try:
                             on_activity(activity)
                         except Exception:  # noqa: BLE001 - UI callback must not kill a tool loop
                             LOG.exception("code-tool activity callback failed")
-                    result_text = execute_code_tool(code_access, name, raw_args)
+                    result_text = execute_tool(
+                        code_access, device_access, name, raw_args
+                    )
                     messages.append(
                         {
                             "role": "tool",
@@ -667,6 +859,7 @@ def answer_question(
     if directory is None:
         directory = load_directory(kb_root)
     code_access = code_access_from_env()
+    device_access = device_access_from_env()
     identity_context = identity_context_for(directory, user_id)
     peer_block = format_peer_block(suggest_peers(directory, user_id, query))
 
@@ -677,7 +870,7 @@ def answer_question(
             on_retrieved([doc for _, doc in hits])
         except Exception:  # noqa: BLE001 - UI callback must not kill answering
             LOG.exception("retrieval progress callback failed")
-    if not hits and code_access is None and not attachments:
+    if not hits and code_access is None and device_access is None and not attachments:
         answer = no_match_answer(kb_root)
         return answer + ("\n\n" + peer_block if peer_block else "")
 
@@ -689,6 +882,7 @@ def answer_question(
         code_access=code_access,
         on_activity=on_activity,
         attachments=attachments,
+        device_access=device_access,
     )
     if not answer:
         if hits:
@@ -726,6 +920,8 @@ def answer_question(
     basis_parts = ["dept-kb"]
     if code_access is not None:
         basis_parts.append("只读代码镜像")
+    if device_access is not None:
+        basis_parts.append("deploy_1 只读设备访问")
     if attachments:
         basis_parts.append("聊天附件")
     basis = "、".join(basis_parts)
@@ -1148,7 +1344,8 @@ class MattermostBot:
 
         def on_activity(activity: str) -> None:
             prefix = retrieved_prefix or "📚 未检索到直接相关的部门资料。\n\n"
-            edit_progress(prefix + "🛠 正在查代码：" + activity + "\n\n", force=True)
+            label = "🛠 正在查 deploy_1：" if activity.startswith("deploy1_") else "🛠 正在查代码："
+            edit_progress(prefix + label + activity + "\n\n", force=True)
 
         attachments: list[ChatAttachment] = []
         try:

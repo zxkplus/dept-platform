@@ -26,6 +26,31 @@ Image attachments currently expose metadata only; OCR/vision is not enabled.
 Attachment parsing is bounded per file and per process, and parse failures do
 not block dept-kb answers.
 
+### Read-only deploy_1 access
+
+When `DEPLOY1_HOST` is configured, the bot can inspect the deploy_1
+measurement machine through five read-only tools:
+
+- `deploy1_system_status`: the live `/api/measurement/v1/system/status` JSON
+- `deploy1_docker_ps`: container name, status, and image on deploy_1
+- `deploy1_docker_logs`: recent timestamped logs for
+  `profilometer-measurement` or `measure-v2`
+- `deploy1_disk`: `df -h / /data`
+- `deploy1_uptime`: uptime and load
+
+The bot uses the existing Indust_1 SSH identity (`DEPLOY1_SSH_KEY`, default
+`ssh` identity search). It only runs fixed read-only commands; it cannot
+restart/update containers, change config, write files, or run arbitrary shell
+commands. Containers eligible for log reads are explicitly allowlisted. The
+live status call bypasses local HTTP proxy settings.
+
+Environment:
+
+- `DEPLOY1_HOST`
+- `DEPLOY1_USER` (default `industai`)
+- `DEPLOY1_HTTP_BASE` (default `http://<DEPLOY1_HOST>:6510/api/measurement/v1`)
+- `DEPLOY1_SSH_KEY` (optional; default `ssh` identity search)
+
 ### Visible progress and streaming
 
 For each accepted mention the bot posts one placeholder in the same channel (or
