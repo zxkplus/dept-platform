@@ -9,12 +9,23 @@ export const RESULT_SCHEMA = {
   properties: {
     ok: { type: 'boolean', required: true },
     error: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        code: { type: 'string', required: true },
-        message: { type: 'string', required: true },
-      },
+      // Two shapes share the top-level `error` key:
+      // - tool failures: { code, message }
+      // - deploy_1 success payloads forwarded from DeviceAccess.get_run()/trial_model():
+      //   `error` is null or a string (run/trial failure text) — F3.
+      // Keep null/string valid so a successful device result is not rejected by DSH output validation.
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            code: { type: 'string', required: true },
+            message: { type: 'string', required: true },
+          },
+        },
+        { type: 'string' },
+        { type: 'null' },
+      ],
     },
   },
 }

@@ -134,7 +134,7 @@ tools/setup-dsh-runtime.sh          # Node v24.22.3 + @deepseek-ai/dsh@0.3.0-rc.
 cd dsh-mattermost
 node scripts/link-runtime.mjs       # validates the rc.4 dependency set and symlinks node_modules
 # equivalent to: npm run runtime:link
-node --test                         # 70 tests
+node --test                         # 71 tests
 ```
 
 The runtime root defaults to `$HOME/.local/share/dsh-runtime` and can be overridden with `DSH_RUNTIME_ROOT`.
@@ -234,7 +234,12 @@ rather than removing the tool (so `restrict.allow` never references an unknown t
   must contain that user id, and the session must be an exact hosted session (no sub-agent inheritance, no
   `sessions.trigger` fallback, missing header/actor → `unauthorized`). The Node wrapper checks before any bridge call;
   the bridge re-checks the actor against `SUPERAGENT_WRITE_USERS` before calling `DeviceAccess`. Denials and outcomes
-  are logged with tool/user/model/dry_run/code/backup only — never change values, tokens or SSH keys.
+  are logged with tool/user/model/dry_run/code/reason/backup only — denied calls of a resolved but non-whitelisted user
+  keep `user=<id> reason=not_write_user`; calls without a resolved actor use `user=unknown reason=no_actor` — never
+  change values, tokens or SSH keys.
+  Successful `DeviceAccess.get_run`/`trial_model` payloads keep their `error` field (`null` or a string); the shared
+  `RESULT_SCHEMA` accepts that as well as the `{code, message}` tool-error object (F3), so a successful trial is never
+  reported as an invalid output to the model.
 
 Default paths come from the repository layout: bridge `bot/dsh_tool_bridge.py` under `$DSH_MATTERMOST_REPO_DIR`
 (default `$HOME/workspace/dept-platform`), Python from `DSH_MATTERMOST_PYTHON` (default `python3`). The bridge is spawned
@@ -374,10 +379,12 @@ Run in `/tmp/dsh-mm-rc4/home` (isolated `DSH_HOME`; production `~/.dsh` untouche
 - `tools/dsh --profile mattermost-poc --dump-config` → exit 0, **1558 lines** (t13/t14 add `mc-business-tools` and deploy_1 tools), empty stderr; contains
   `im-http`, `im-core`, `im-markdown`, `im`, `im-session-commands`, `im-connector`, `im-connector-mattermost`,
   `mattermost-router`, `preset-mattermost`, `mc-business-tools` and all 18 business tools in `restrict.allow`.
-- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **70 tests / 70 pass / 0 fail**.
+- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **71 tests / 71 pass / 0 fail**（含 F3 output-schema 契约与 F4 拒绝审计测试）。
 - Python bridge tests: `python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'` → **13 tests / OK**
   (includes deploy_1 dispatch, actor double-check, `dry_run`, protected fields and conflict mapping);
   existing `test_device_access.py` 7/7 still passes.
+- F3/F4 修复：真实测试账号经 safety proxy 调用 `deploy1_get_run` 与 `deploy1_trial_model`（仅 `localization_preview` 试算），
+  结果均通过 DSH output schema 校验（`error:null` 等字段保留），代理 PUT=0；拒绝审计区分 `not_write_user` / `no_actor` 并记录已解析 user id。
 - `tools/dsh --profile mattermost-poc --no-open --port 0`（`DEPT_KB_DIR` 指向部门库）→ 打印
   `dsh web: http://127.0.0.1:<port>/?token=...`，stderr 为空，保持运行直到 25s timeout。
 - rc.4 的 `cordis-plugin-http` 仍复现 F1（`ctx.http.get(file:)` → 405）；`upload.integration.test.js` 仍通过，

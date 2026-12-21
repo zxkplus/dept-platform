@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { apply } from '../src/tools/index.js'
 import { DEFAULT_TOOL_ALLOW } from '../src/router.js'
 
@@ -183,7 +184,11 @@ test('deploy1_update_model requires the claimed turn user, dry_run included, and
   }, exec())
   assert.deepEqual(denied, { ok: false, error: { code: 'unauthorized', message: 'model writes require an authorized user' } })
   assert.equal(bridge.calls.length, before)
-  assert.ok(audits.some(line => line.includes('outcome=denied') && line.includes('code=unauthorized')))
+  assert.ok(audits.some(line =>
+    line.includes('outcome=denied')
+    && line.includes('user=bob')
+    && line.includes('code=unauthorized')
+    && line.includes('reason=not_write_user')))
 
   // Alice is authorized again only for her claimed turn; a stale turn/end clears the mapping.
   claim('alice', 3)
@@ -196,15 +201,23 @@ test('deploy1_update_model requires the claimed turn user, dry_run included, and
 })
 
 test('write tools fail closed for missing trigger, non-hosted, sub-agent, empty writeUsers and malformed args', async (t) => {
-  const { tool, bridge, exec, claim, emit } = setup(t)
+  const { tool, bridge, exec, claim, emit, audits } = setup(t)
   const args = { model_id: 'm1', expected_revision: 81, dry_run: true, changes: [{ path: '/name', value: 'x' }] }
   // No claimed turn at all.
   assert.equal((await tool('deploy1_update_model').execute(args, exec())).error.code, 'unauthorized')
+  assert.ok(audits.some(line =>
+    line.includes('outcome=denied')
+    && line.includes('user=unknown')
+    && line.includes('reason=no_actor')))
   // Non-hosted session: the tracker ignores the claim and exact lookup rejects the tool call.
   assert.equal((await tool('deploy1_update_model').execute(args, exec('not-hosted'))).error.code, 'unauthorized')
   // Sub-agent session is never tracked even if the parent hosted session is active.
   claim('alice', 1)
   assert.equal((await tool('deploy1_update_model').execute(args, exec('child-session'))).error.code, 'unauthorized')
+  assert.ok(audits.some(line =>
+    line.includes('outcome=denied')
+    && line.includes('user=unknown')
+    && line.includes('reason=no_actor')))
   // Turn end clears the active actor.
   emit('session/event', { id: SESSION_ID }, { type: 'turn/end', data: { turn: 1 } })
   assert.equal((await tool('deploy1_update_model').execute(args, exec())).error.code, 'unauthorized')
@@ -274,4 +287,110 @@ test('write bridge errors are mapped once, without retry, and keep the error cod
   }, exec())
   assert.deepEqual(result, { ok: false, error: { code: 'conflict', message: 'revision conflict: expected 81, current 82' } })
   assert.equal(calls, 1)
+})
+
+test('device tool output schemas accept real DeviceAccess get_run/trial shapes and declared errors (F3)', async (t) => {
+  const runSuccess = {
+    ok: true,
+    tool: 'deploy1_get_run',
+    device: 'deploy_1',
+    fetched_at: '2026-12-21T18:00:00+08:00',
+    id: '56e245b6-d3cb-4f10-89cd-74f145dc54ce',
+    modelID: '7bb86e11-af7f-460f-a898-3bceb31a7b0a',
+    mode: 'run',
+    action: 'measure',
+    status: 'done',
+    step: 3,
+    startedAt: '2026-12-21T17:00:00+08:00',
+    finishedAt: '2026-12-21T17:10:00+08:00',
+    completionWritten: true,
+    results_count: 1,
+    logs_count: 2,
+    error: null,
+    results: [{ item: 'tooth-outer' }],
+    logs_tail: ['log-1', 'log-2'],
+  }
+  const trialSuccess = {
+    ok: true,
+    tool: 'deploy1_trial_model',
+    device: 'deploy_1',
+    fetched_at: '2026-12-21T18:05:00+08:00',
+    model_id: '7bb86e11-af7f-460f-a898-3bceb31a7b0a',
+    run_id: '56e245b6-d3cb-4f10-89cd-74f145dc54ce',
+    role: 'localization',
+    image: {
+      run_image_index: 0, imageIndex: 0, captureID: 'cap-1', purpose: '定位图',
+      itemID: null, cameraID: 'cam-1',
+    },
+    job_kind: 'localization_preview',
+    job_state: 'succeeded',
+    trial_project_id: '258459f3-44d2-40f4-9b30-4e975cf55657',
+    job_id: 'job-1',
+    changes: [],
+    targets: [{ id: 'tooth-outer', valid: true, score: 0.98 }],
+    template_search_diagnostics: null,
+    diagnostics: null,
+    performance_summary: null,
+    error: null,
+  }
+  const trialError = { ...trialSuccess, error: 'trial job reported a warning string' }
+  const runError = { ...runSuccess, error: 'camera disconnected' }
+  const getRunToolShapes = [runSuccess, runError]
+  const trialToolShapes = [trialSuccess, trialError]
+
+  const { tool, claim, exec, bridge, audits } = setup(t, {
+    handler: async (op) => {
+      if (op === 'device.get_run') return { ok: true, result: getRunToolShapes.shift() }
+      if (op === 'device.trial_model') return { ok: true, result: trialToolShapes.shift() }
+      if (op === 'device.update_model') return { ok: false, error: { code: 'conflict', message: 'revision conflict: expected 81, current 82' } }
+      return { ok: true, result: { ok: true, tool: op.replace('device.', 'deploy1_'), device: 'deploy_1', fetched_at: 't' } }
+    },
+  })
+  const validate = (definition, value) => validateJsonSchemaValue(definition.output.schema, value, 'value')
+
+  for (let index = 0; index < 2; index++) {
+    const result = await tool('deploy1_get_run').execute({ run_id: '56e245b6-d3cb-4f10-89cd-74f145dc54ce', tail_logs: 2 }, exec())
+    assert.equal(result.ok, true)
+    assert.deepEqual(validate(tool('deploy1_get_run'), result), [], JSON.stringify(result))
+    assert.equal('error' in result, true)
+    if (index === 0) {
+      assert.equal(result.error, null)
+      assert.equal(result.results_count, 1)
+      assert.equal(result.completionWritten, true)
+    } else {
+      assert.equal(result.error, 'camera disconnected')
+    }
+  }
+
+  claim('alice', 1)
+  for (let index = 0; index < 2; index++) {
+    const result = await tool('deploy1_trial_model').execute({
+      model_id: '7bb86e11-af7f-460f-a898-3bceb31a7b0a',
+      run_id: '56e245b6-d3cb-4f10-89cd-74f145dc54ce',
+      role: 'localization',
+      job_kind: 'localization_preview',
+    }, exec())
+    assert.equal(result.ok, true)
+    assert.deepEqual(validate(tool('deploy1_trial_model'), result), [], JSON.stringify(result))
+    assert.equal(result.trial_project_id, '258459f3-44d2-40f4-9b30-4e975cf55657')
+    assert.equal(result.job_state, 'succeeded')
+    if (index === 0) assert.equal(result.error, null)
+    else assert.equal(result.error, 'trial job reported a warning string')
+  }
+  assert.equal(bridge.calls.filter(call => call.op === 'device.trial_model').length, 2)
+  assert.equal(bridge.calls.filter(call => call.op === 'device.update_model').length, 0)
+  assert.ok(audits.some(line => line.includes('deploy1_trial_model') && line.includes('job_state=succeeded')))
+
+  // Declared tool errors (Node denial and bridge/business errors) must also satisfy the same schema.
+  const denied = await tool('deploy1_trial_model').execute({
+    model_id: '7bb86e11-af7f-460f-a898-3bceb31a7b0a', run_id: '56e245b6-d3cb-4f10-89cd-74f145dc54ce', role: 'localization',
+  }, exec('not-hosted'))
+  assert.equal(denied.error.code, 'unauthorized')
+  assert.deepEqual(validate(tool('deploy1_trial_model'), denied), [])
+  const conflict = await tool('deploy1_update_model').execute({
+    model_id: '7bb86e11-af7f-460f-a898-3bceb31a7b0a', expected_revision: 81, dry_run: true,
+    changes: [{ path: '/name', value: 'x' }],
+  }, exec())
+  assert.equal(conflict.error.code, 'conflict')
+  assert.deepEqual(validate(tool('deploy1_update_model'), conflict), [])
 })

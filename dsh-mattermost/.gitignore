@@ -4,6 +4,9 @@ node_modules
 # Staged inbound attachments created by im_read_file during PoC runs
 workspace/.dsh/
 
+# Generated execute_python images (runtime outbox artifacts; pass to im_send_file, not committed)
+workspace/outbox/artifacts/
+
 # Logs and editor/OS noise
 *.log
 .DS_Store

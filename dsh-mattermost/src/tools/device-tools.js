@@ -65,6 +65,7 @@ function writeAudit(logger, fields) {
   ]
   if (fields.dryRun !== undefined) parts.push(`dry_run=${fields.dryRun}`)
   if (fields.code) parts.push(`code=${fields.code}`)
+  if (fields.reason) parts.push(`reason=${fields.reason}`)
   if (fields.changed !== undefined) parts.push(`changed=${fields.changed}`)
   if (fields.backup) parts.push(`backup=${fields.backup}`)
   if (fields.role) parts.push(`role=${fields.role}`)
@@ -91,8 +92,9 @@ export function registerDeviceTools(ctx, { bridge, tracker, writeUsers, timeouts
 
   const authorizeWriter = (exec) => {
     const actor = tracker.resolveActor(exec)
-    if (!actor || !isWriteUserAuthorized(actor.userId, writeUsers)) return undefined
-    return actor
+    if (!actor) return { actor: undefined, reason: 'no_actor' }
+    if (!isWriteUserAuthorized(actor.userId, writeUsers)) return { actor, reason: 'not_write_user' }
+    return { actor, reason: 'ok' }
   }
 
   const registerRead = ({ name, description, parameters, op, validate, buildArgs }) => {
@@ -250,11 +252,15 @@ export function registerDeviceTools(ctx, { bridge, tracker, writeUsers, timeouts
     output: { schema: RESULT_SCHEMA, render: renderResult },
     isConcurrencySafe: () => false,
     execute: async (args, exec) => {
-      const actor = authorizeWriter(exec)
-      if (!actor) {
-        writeAudit(logger, { tool: 'deploy1_update_model', user: undefined, model: args?.model_id, outcome: 'denied', code: 'unauthorized', dryRun: args?.dry_run })
+      const auth = authorizeWriter(exec)
+      if (auth.reason !== 'ok') {
+        writeAudit(logger, {
+          tool: 'deploy1_update_model', user: auth.actor?.userId, model: args?.model_id, outcome: 'denied',
+          code: 'unauthorized', reason: auth.reason, dryRun: args?.dry_run,
+        })
         return errorResult('unauthorized', 'model writes require an authorized user')
       }
+      const actor = auth.actor
       if (!isValidId(args.model_id)) return errorResult('invalid', 'model_id is not a valid identifier')
       if (!Number.isInteger(args.expected_revision)) return errorResult('invalid', 'expected_revision must be an integer')
       if (args.dry_run !== undefined && typeof args.dry_run !== 'boolean') return errorResult('invalid', 'dry_run must be a boolean')
@@ -299,11 +305,15 @@ export function registerDeviceTools(ctx, { bridge, tracker, writeUsers, timeouts
     output: { schema: RESULT_SCHEMA, render: renderResult },
     isConcurrencySafe: () => false,
     execute: async (args, exec) => {
-      const actor = authorizeWriter(exec)
-      if (!actor) {
-        writeAudit(logger, { tool: 'deploy1_trial_model', user: undefined, model: args?.model_id, outcome: 'denied', code: 'unauthorized', role: args?.role })
+      const auth = authorizeWriter(exec)
+      if (auth.reason !== 'ok') {
+        writeAudit(logger, {
+          tool: 'deploy1_trial_model', user: auth.actor?.userId, model: args?.model_id, outcome: 'denied',
+          code: 'unauthorized', reason: auth.reason, role: args?.role,
+        })
         return errorResult('unauthorized', 'model writes require an authorized user')
       }
+      const actor = auth.actor
       if (!isValidId(args.model_id)) return errorResult('invalid', 'model_id is not a valid identifier')
       if (!isValidId(args.run_id)) return errorResult('invalid', 'run_id is not a valid identifier')
       if (!TRIAL_ROLES.includes(args.role)) return errorResult('invalid', 'role must be localization, direction, measurement, or search')
