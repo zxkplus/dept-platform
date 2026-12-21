@@ -2,6 +2,8 @@
 
 > **导入分支说明（t11）**：本文档随 PoC 导入 `dept-platform` 分支 `feat/dsh-mattermost`；文中路径已更新为本分支的 `dept-platform/dsh-mattermost`，架构与设计记录仍以 **DSH 0.3.0-rc.2** 为基线。官方 DSH 0.3.0-rc.4 运行时切换由 t12 处理；届时需按新运行时重新核对上游事实与 peerDependencies。
 
+> **t13 工具迁移更新**：代码只读（`search_code`/`read_code`/`list_code_files`/`repo_info`）、`execute_python`、`read_attachment`、受控 Python bridge 与 `<im-trigger>` 身份追踪已按 [`dsh-tool-migration.md`](dsh-tool-migration.md) 接入，preset allow-list 相应扩展；deploy_1 工具由 t14 接入。本文 §0.6/§4.6/§7.4 的“仅 10 个工具”等描述是 PoC 初始基线，当前完整工具清单以迁移文档与 `dsh-mattermost/cordis.patch.yml` 为准。
+
 > 依据：当前安装的 DSH **0.3.0-rc.2**（`/tmp/.mount_DSH-NEpCoMOg/resources/app.asar` 内的 `dsh-im`、`dsh-im-connector`、`dsh-im-bundle`、`cordis-plugin-im-core`、`cordis-plugin-im-adapter-lark`、`cordis-plugin-im-adapter-qq`、`satori-element`、`cordis-plugin-im-markdown`）以及 `/home/industai/workspace/dept-platform` 现有 Super-agent bot。
 > 范围约束：只新增设计文档；不修改现有 bot，不改现有 profile，不安装插件。
 

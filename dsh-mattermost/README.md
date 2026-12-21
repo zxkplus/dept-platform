@@ -4,8 +4,8 @@
 
 Minimal Mattermost platform plugin for the **DSH 0.3.0-rc.4** IM runtime. It keeps the Mattermost side thin:
 a Satori `Adapter` for Mattermost REST/WebSocket, a connector registration for the Bots page, a small thread ->
-hosted-session router with an outbound media guard, two read-only `dept-kb` tools and a bounded text reader for
-staged inbound attachments.
+hosted-session router with an outbound media guard, read-only `dept-kb`/code tools, a controlled Docker Python
+sandbox and attachment text extraction.
 
 Design: [`../docs/dsh-mattermost-poc-design.md`](../docs/dsh-mattermost-poc-design.md)
 Transport inventory: [`../docs/mattermost-transport-map.md`](../docs/mattermost-transport-map.md)
@@ -28,14 +28,17 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
   `{ chat, writable: true, home: true, thread: threadRoot }`, delivery `followup` (one turn per message), `output: none`
   (the model publishes only through `im_reply` / `im_send` / `im_send_file`).
 - **Tools**: only `im_read`, `im_history`, `im_read_image`, `im_read_file`, `im_send`, `im_reply`, `im_send_file`,
-  `kb_search`, `kb_read`, `read_inbound_file`. No bash / write / edit / generic fs / Python sandbox / device tools.
-- **Inbound text attachments**: `im_read_file` stages a non-image attachment under the session's `.dsh/im/`; the model
-  then calls `read_inbound_file` with the returned path to get its UTF-8 text body. The tool only reads files inside the
-  calling session's **own chat directory** `<session cwd>/.dsh/im/<sha256(chatKey)[:8]>/` (R4; chat keys come from the
-  session bindings and hosted ancestors, other chats' staged files are refused), refuses symlinks (in any path
-  component), paths escaping that directory, binary files (known binary extensions, NUL bytes or invalid UTF-8; images
-  use `im_read_image`) and files over 64 KiB. Binary documents such as PDF/DOCX/XLSX/PPTX are not readable as text and
-  the model is instructed to say so rather than pretend it read them.
+  `kb_search`, `kb_read`, `read_inbound_file`, `search_code`, `read_code`, `list_code_files`, `repo_info`,
+  `execute_python`, `read_attachment`. No bash / write / edit / generic fs / glob / grep / shell tools. `execute_python`
+  is the only code-execution path and always goes through the existing Docker sandbox (t13); deploy_1 read/write tools
+  are added by t14.
+- **Inbound attachments**: `im_read_file` stages a non-image attachment under the session's `.dsh/im/`; the model then
+  calls `read_attachment` to extract text from PDF/PPTX/DOCX/XLSX/plain text (max 50 MiB, text ≤ 12000 chars), or
+  `read_inbound_file` for plain UTF-8 text (≤ 64 KiB). Both tools only read files inside the calling session's **own
+  chat directory** `<session cwd>/.dsh/im/<sha256(chatKey)[:8]>/` (R4; chat keys come from the session bindings and
+  hosted ancestors, other chats' staged files are refused), refuse symlinks (in any path component) and paths escaping
+  that directory. Images use `im_read_image`; unsupported/parse-failed documents return a `note` and the model is told
+  not to pretend it read them.
 - **Read-only KB**: `kb_search` / `kb_read` over a `dept-kb` root carrying `.dept-kb-root.json`
   (`schema_version: 1`, `kind: department-kb`). Missing/invalid marker fails closed; the personal KB is refused;
   `people/` and `drafts/` are not readable. `kb_read` is limited to the published article set (`README.md`,
@@ -66,7 +69,7 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
 
 ```
 dsh-mattermost/
-  package.json                 # "@local/dsh-mattermost", ESM, exports ., ./connector, ./router, ./kb-tools
+  package.json                 # "@local/dsh-mattermost", ESM, exports ., ./connector, ./router, ./kb-tools, ./business-tools
   cordis.patch.yml             # bundle layer: connector, router, preset-mattermost
   .gitignore                   # node_modules, workspace/.dsh, logs
   scripts/link-runtime.mjs     # validate pinned official DSH 0.3.0-rc.4 runtime and symlink node_modules
@@ -75,6 +78,14 @@ dsh-mattermost/
     connector.js               # registers platform `mattermost` with ctx.imConnector + check()
     router.js                  # im/message thread router + im/before-send media guard
     kb-tools.js                # kb_search / kb_read + read_inbound_file (.dsh/im text reader)
+    tools/                     # mc-business-tools plugin (t13)
+      index.js                 # apply: identity tracker + code/python/attachment tools
+      identity.js              # per-turn trigger user tracker (im-trigger header + inbox claimed)
+      bridge-client.js         # spawns bot/dsh_tool_bridge.py, env allow-list, timeout/abort/output caps
+      code-tools.js            # search_code / read_code / list_code_files / repo_info
+      python-tool.js           # execute_python -> outbox/artifacts/<uuid>/ images
+      attachment-tools.js      # read_attachment -> PDF/PPTX/DOCX/XLSX/text via chat_files
+      common.js                # result schema/render + exact hosted-session lookup
     adapter/
       config.js                # MattermostConfig schema
       bot.js                   # MattermostBot: lifecycle, sendPayload, upload, getMessage, WS decoding
@@ -88,11 +99,18 @@ dsh-mattermost/
       modes/
         post.js                # Mode `post`: GFM text + attachments, split by maxFilesPerPost
         render.js              # markdown escaping/serialization helpers
-  test/                        # node --test unit/contract tests
+  test/                        # node --test unit/contract/integration tests
   test/e2e/README.md           # manual end-to-end verification steps
   workspace/
     README.md
     outbox/                    # the only directory media may be sent from (sample.png / sample.txt)
+```
+
+The Python bridge lives in the repository root (not in this package, so the business logic is not duplicated):
+
+```
+bot/dsh_tool_bridge.py         # one-shot JSON stdin/stdout; fixed op table; reuses code_access/code_runner/chat_files
+tests/test_dsh_tool_bridge.py  # Python bridge tests (protocol, dispatch, git mirror, sandbox artifacts, extraction)
 ```
 
 ## Dependencies / local runtime link
@@ -112,7 +130,7 @@ tools/setup-dsh-runtime.sh          # Node v24.22.3 + @deepseek-ai/dsh@0.3.0-rc.
 cd dsh-mattermost
 node scripts/link-runtime.mjs       # validates the rc.4 dependency set and symlinks node_modules
 # equivalent to: npm run runtime:link
-node --test                         # 50 tests
+node --test                         # 64 tests
 ```
 
 The runtime root defaults to `$HOME/.local/share/dsh-runtime` and can be overridden with `DSH_RUNTIME_ROOT`.
@@ -148,7 +166,8 @@ tools/dsh --profile mattermost-poc --dump-config | grep -nE "id: (im-http|im-cor
 
 Expected: bundles are ordered `@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`, `@deepseek-ai/dsh-im-bundle`,
 `@local/dsh-mattermost`; `--dump-config` exits 0 and contains `im-connector-mattermost`, `mattermost-router` and
-`preset-mattermost`. With rc.4 this is 1516 lines in the verified test home (see `Verification evidence` below).
+`preset-mattermost`, `mc-business-tools`. With rc.4 + t13 this is 1541 lines in the verified test home (see
+`Verification evidence` below).
 
 ### Configuration
 
@@ -166,7 +185,9 @@ The bundle's `cordis.patch.yml` supplies defaults; the profile's `cordis.patch.y
     outboxDir: /abs/path/to/dsh-mattermost/workspace/outbox
     maxInlineBytes: 10485760
     restrict:
-      allow: [im_read, im_history, im_read_image, im_read_file, im_send, im_reply, im_send_file, kb_search, kb_read, read_inbound_file]
+      allow: [im_read, im_history, im_read_image, im_read_file, im_send, im_reply, im_send_file,
+              kb_search, kb_read, read_inbound_file, search_code, read_code, list_code_files, repo_info,
+              execute_python, read_attachment]
 ```
 
 `mc-kb-tools` also takes `cwd` (bundle default uses `DSH_MATTERMOST_CWD`, the same default as the router). If a
@@ -176,16 +197,51 @@ take the same `outboxDir` (connector option `outboxDir`, default `DSH_MATTERMOST
 `$DSH_MATTERMOST_CWD/outbox`); keep the router `outboxDir`, adapter `outboxDir` and bot option `outboxDir` aligned —
 if they differ, uploads fail closed.
 
+### Business tools (t13)
+
+`preset-mattermost.plugins` includes `mc-business-tools` (`@local/dsh-mattermost/business-tools`). It registers the
+t13 tools and always keeps them visible; a missing backend returns `{ ok:false, error:{ code:'unavailable', message } }`
+rather than removing the tool (so `restrict.allow` never references an unknown tool):
+
+- **Code (read-only)** — `search_code`, `read_code`, `list_code_files`, `repo_info` reuse `bot/code_access.py`:
+  fixed git arguments, `DEPT_CODE_DIR` mirror allow-list, sensitive-file rejection, `repo/path:line` output. No generic
+  fs/shell access; `read_code` returns the HEAD commit and bounded line range.
+- **Python sandbox** — `execute_python` reuses `bot/code_runner.py` (Docker: no network, read-only root, 512 MB/1 CPU/128
+  PIDs, 1–30 s). The bridge sets `code_artifacts`, copies validated images into
+  `<session cwd>/outbox/artifacts/<uuid>/`, cleans the temporary workdir, and the Node wrapper returns paths such as
+  `outbox/artifacts/<uuid>/chart.png` for `im_send_file`. Generated images are validated for realpath containment,
+  image extension/MIME and ≤ 20 MiB.
+- **Attachments** — `read_attachment` reuses `bot/chat_files.extract_text` for PDF/PPTX/DOCX/XLSX/plain text (≤ 50 MiB,
+  text ≤ 12000 chars). It reuses `read_inbound_file`'s chat-directory/path boundary and rejects images (use
+  `im_read_image`).
+
+Default paths come from the repository layout: bridge `bot/dsh_tool_bridge.py` under `$DSH_MATTERMOST_REPO_DIR`
+(default `$HOME/workspace/dept-platform`), Python from `DSH_MATTERMOST_PYTHON` (default `python3`). The bridge is spawned
+as `python3 -E -s -B` per call with a minimal environment allow-list (`DEPT_CODE_DIR`, `DEPLOY1_*`,
+`SUPERAGENT_CODE_SANDBOX`, `CODE_SANDBOX_IMAGE`, `CODE_SANDBOX_TIMEOUT`, `DEPT_KB_DIR`, `SUPERAGENT_WRITE_USERS`,
+`PATH`/`HOME`/locale); **never** `MATTERMOST_BOT_TOKEN`, `DSH_HOME`, LLM keys or proxy variables. The Python environment
+must have `requirements.txt` installed (pypdf, python-pptx, python-docx, openpyxl, Pillow, requests) and Docker sandbox
+enabled (`SUPERAGENT_CODE_SANDBOX=1`, image present) for `execute_python`; otherwise that tool returns `unavailable`.
+
+`mattermost-router` also emits a per-turn `<im-trigger v="1" user="..." seq="..." />` delivery header. `identity.js`
+tracks the user of each claimed turn for t14's write tools (never `sessions.trigger`); this is fail-closed when the
+header/session is missing. `writeUsers` is empty by default and denies all writes.
+
 Environment overrides used by the bundle defaults:
 
 - `DSH_MATTERMOST_PROVIDER` / `DSH_MATTERMOST_MODEL` — model route (defaults `deepseek-official` / `deepseek-flash`)
 - `DSH_MATTERMOST_CWD` / `DSH_MATTERMOST_OUTBOX` — session cwd / outbox (defaults under this package's `workspace/`)
 - `DEPT_KB_DIR` — department KB root (default `$HOME/workspace/dept-kb`)
+- `DSH_MATTERMOST_REPO_DIR` / `DSH_MATTERMOST_BRIDGE_SCRIPT` / `DSH_MATTERMOST_PYTHON` — bridge repo root / script path / Python interpreter
+- `DEPT_CODE_DIR` — source-code mirror root for the code tools (default unset → `search_code` et al. return `unavailable`)
+- `DSH_MATTERMOST_WRITE_USERS` or `SUPERAGENT_WRITE_USERS` — comma-separated Mattermost user ids allowed to run write tools (t14; default empty = deny all)
+- `SUPERAGENT_CODE_SANDBOX` / `CODE_SANDBOX_IMAGE` / `CODE_SANDBOX_TIMEOUT` — enable/configure the Docker Python sandbox
 
 **Path assumption**: when the env vars above are unset, the bundle defaults assume this checkout sits at
 `$HOME/workspace/dept-platform/dsh-mattermost` (and `$HOME/workspace/dept-kb` for the KB). This is the machine layout the
 PoC was verified on; on another layout set `DSH_MATTERMOST_CWD`, `DSH_MATTERMOST_OUTBOX` and `DEPT_KB_DIR` explicitly
-(and keep `mattermost-router.cwd`, `mattermost-router.outboxDir`, `mc-kb-tools.cwd` and the bot `outboxDir` aligned).
+(and keep `mattermost-router.cwd`, `mattermost-router.outboxDir`, `mc-kb-tools.cwd`, `mc-business-tools.outboxDir` and
+the bot `outboxDir` aligned).
 
 The `im` row's `tools.readOnly` must stay `false` (the model needs `im_send` / `im_reply` / `im_send_file`).
 `session-commands`' `/new` does not reset router sessions because `mattermost-router` is not in `resettable`; `/stop`
@@ -267,18 +323,34 @@ The suite uses `node:test` and needs no network or Mattermost instance:
   `ctx.fetch` to the same broken `http.get(file:)` path (proving it is not used), uploads a real `file:` resource to a
   local HTTP server standing in for Mattermost, and asserts the multipart body, headers, exact bytes and returned
   `file_infos[0].id`.
+- `test/bridge-client.test.js` — JSON protocol, environment allow-list (no Mattermost token/DSH_HOME/LLM keys),
+  declared errors, malformed/non-zero output, timeout, abort, output limit and missing runtime.
+- `test/identity.test.js` — anchored `<im-trigger>` parsing, claimed-turn tracking (A/B queue race does not use
+  `sessions.trigger`), turn/end and dispose cleanup, non-hosted/sub-agent/missing-header fail-closed, write-user list.
+- `test/business-tools.test.js` — tool registration/allow-list, code range validation and bridge passthrough,
+  `execute_python` artifact containment/cleanup/validation, `read_attachment` chat-scoped path boundary and size limits.
+- `test/business-tools.integration.test.js` — real Python bridge + temporary git mirror + staged text attachment
+  end-to-end (requires `git` and the Python requirements; skipped only if the binaries are absent).
+
+The Python bridge tests use `unittest`:
+
+```bash
+cd /path/to/dept-platform
+python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'
+```
 
 Manual end-to-end steps: [`test/e2e/README.md`](test/e2e/README.md).
 
-## Verification evidence (rc.4, t12)
+## Verification evidence (rc.4, t12/t13)
 
 Run in `/tmp/dsh-mm-rc4/home` (isolated `DSH_HOME`; production `~/.dsh` untouched):
 
 - `tools/dsh --version` → `0.3.0-rc.4`.
-- `tools/dsh --profile mattermost-poc --dump-config` → exit 0, **1516 lines**, empty stderr; contains
+- `tools/dsh --profile mattermost-poc --dump-config` → exit 0, **1541 lines** (t13 adds `mc-business-tools`), empty stderr; contains
   `im-http`, `im-core`, `im-markdown`, `im`, `im-session-commands`, `im-connector`, `im-connector-mattermost`,
-  `mattermost-router`, `preset-mattermost`.
-- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **50 tests / 50 pass / 0 fail**.
+  `mattermost-router`, `preset-mattermost`, `mc-business-tools` and the six t13 tools in `restrict.allow`.
+- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **64 tests / 64 pass / 0 fail**.
+- Python bridge tests: `python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'` → **8 tests / OK**.
 - `tools/dsh --profile mattermost-poc --no-open --port 0`（`DEPT_KB_DIR` 指向部门库）→ 打印
   `dsh web: http://127.0.0.1:<port>/?token=...`，stderr 为空，保持运行直到 25s timeout。
 - rc.4 的 `cordis-plugin-http` 仍复现 F1（`ctx.http.get(file:)` → 405）；`upload.integration.test.js` 仍通过，
@@ -333,15 +405,26 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
 9. **Attachment metadata**: inbound decoding resolves file info (cached 5 minutes); a failed lookup degrades the
    attachment to a `<file name="file">` element, and the internal route re-validates post membership and channel
    ownership before serving bytes.
-10. **Inbound text reading scope**: `read_inbound_file` returns UTF-8 text up to 64 KiB; binary attachments (PDF, images,
-    Office files, archives) are refused by design (images are read with `im_read_image`, which returns an image block).
-    It cannot read arbitrary workspace/host files — only staged paths under this session's chat directory
-    `<session cwd>/.dsh/im/<chat-hash>/`. Cross-chat readability is closed for the PoC's single-chat setup (R4); the
-    chat directory uses dsh-im's `sha256(chatKey)[:8]` naming and must be updated if upstream changes that staging
-    layout (fails closed otherwise).
+10. **Inbound attachment reading scope**: `read_inbound_file` returns UTF-8 text up to 64 KiB; `read_attachment` extracts
+    text from PDF/PPTX/DOCX/XLSX/plain text up to 50 MiB (text ≤ 12000 chars) and returns a `note` when parsing is
+    unsupported/fails. Images are read with `im_read_image`. Neither tool can read arbitrary workspace/host files — only
+    staged paths under this session's chat directory `<session cwd>/.dsh/im/<chat-hash>/`. Cross-chat readability is
+    closed for the PoC's single-chat setup (R4); the chat directory uses dsh-im's `sha256(chatKey)[:8]` naming and must
+    be updated if upstream changes that staging layout (fails closed otherwise).
 11. **KB index is not live**: `kb_search` loads documents once at plugin start; after the dept-kb daily job updates
     articles, restart DSH (or mount a new session/process) to see the new content.
 12. **`media.source.internal=false` nuance** (R5): that flag only rejects private-address `http(s)` media; `satori:`
     sources are still served by the receiving bot's internal route. In this PoC the model sees media as `[图片 #seq.idx]`
     labels, not raw `satori:` URLs, and there is no tool that accepts a raw URL, so exploitation depends on post/file ids
     being unguessable; the internal route additionally re-checks that the file belongs to the post and channel.
+13. **Python bridge dependency**: the code/attachment/Python tools require `python3` with `requirements.txt` installed in
+    the DSH process environment; if the bridge or one of its libraries is missing, that tool returns `unavailable` and
+    other tools keep working. The bridge is one process per call, with stdin/stdout JSON and a fixed op table; it is not
+    a general Python executor. `execute_python` additionally needs Docker (`SUPERAGENT_CODE_SANDBOX=1` + sandbox image).
+14. **Write tools are t14**: the identity tracker and `<im-trigger>` delivery header are already implemented and tested
+    fail-closed, but deploy_1 read/write tools and their preset entries are added by t14. Until then `writeUsers` has no
+    effect (there are no write tools) and `SUPERAGENT_CODE_SANDBOX` only gates `execute_python`.
+15. **Artifact retention**: `execute_python` leaves generated images under `outbox/artifacts/<uuid>/` so the model can
+    pass them to `im_send_file` (empty/failed artifact directories are removed). There is no automatic pruning yet;
+    operators should clean old `outbox/artifacts/*` directories periodically. `outbox/` remains the only local media
+    source accepted by the router guard and adapter upload check.

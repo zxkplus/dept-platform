@@ -420,31 +420,33 @@ export function sessionChatDirectories(im, exec) {
 }
 
 /**
- * Read the UTF-8 text of one inbound attachment staged by `im_read_file`.
- *
- * R4: only files inside the calling session's own chat directories are readable. `im_read_file` stages
- * under `<cwd>/.dsh/im/<sha256(chatKey)[:8]>/<seq.idx-name>`; the tool resolves the chat keys from the
- * session bindings (and hosted ancestors) and refuses any other chat directory. Absolute paths returned
- * by `im_read_file` and cwd-/root-relative paths are accepted. Symlinks (anywhere below the chat root),
- * paths escaping the allowed roots, binary files (known binary extensions, NUL bytes or invalid UTF-8)
- * and files over 64 KiB are refused.
+ * Resolve one inbound attachment staged by `im_read_file` within the calling session's own chat
+ * directory. Shared by `read_inbound_file` (text <= 64 KiB) and the business `read_attachment` tool
+ * (PDF/Office/text extraction <= 50 MiB) so both enforce the same path boundary (R4).
  *
  * @param {string} cwdConfig - session working directory.
  * @param {string | undefined} inboundDirConfig - override of the `.dsh/im` base directory (absolute or cwd-relative).
  * @param {unknown} inputPath - path supplied by the model.
  * @param {string[]} allowedChatDirs - chat directory names granted to the calling session.
- * @returns {Promise<{ path: string, bytes: number, text: string }>}
+ * @param {string} [toolName] - tool name used in diagnostics.
+ * @returns {Promise<{ cwdReal: string, rootReal: string, real: string, stat: import('node:fs').Stats, displayPath: string }>}
  */
-export async function readInboundFile(cwdConfig, inboundDirConfig, inputPath, allowedChatDirs) {
+export async function resolveInboundPath(
+  cwdConfig,
+  inboundDirConfig,
+  inputPath,
+  allowedChatDirs,
+  toolName = 'read_inbound_file',
+) {
   if (typeof inputPath !== 'string' || !inputPath.trim()) {
     throw new KbError('path is required', 'invalid')
   }
   if (!Array.isArray(allowedChatDirs) || allowedChatDirs.length === 0) {
-    throw new KbError('read_inbound_file requires an IM-hosted session bound to a chat', 'ownership')
+    throw new KbError(`${toolName} requires an IM-hosted session bound to a chat`, 'ownership')
   }
   const chatDirs = [...new Set(allowedChatDirs.filter(dir => typeof dir === 'string' && /^[0-9a-f]{8}$/.test(dir)))]
   if (chatDirs.length === 0) {
-    throw new KbError('read_inbound_file: the session has no usable inbound chat directory', 'ownership')
+    throw new KbError(`${toolName}: the session has no usable inbound chat directory`, 'ownership')
   }
   const raw = inputPath.trim()
   if (raw.includes('\0')) throw new KbError('path contains a NUL byte', 'invalid')
@@ -537,12 +539,36 @@ export async function readInboundFile(cwdConfig, inboundDirConfig, inputPath, al
   if (!isInside(chosenRoot, real) || path.resolve(real) !== path.resolve(chosen)) {
     throw new KbError(`path escapes the inbound attachment directory: ${raw}`, 'invalid')
   }
+  const stat = await fs.promises.stat(real)
+  if (!stat.isFile()) throw new KbError('inbound path is not a regular file', 'invalid')
+  const displayPath = isInside(cwdReal, real)
+    ? path.relative(cwdReal, real).split(path.sep).join('/')
+    : path.basename(real)
+  return { cwdReal, rootReal: chosenRoot, real, stat, displayPath }
+}
+
+/**
+ * Read the UTF-8 text of one inbound attachment staged by `im_read_file`.
+ *
+ * R4: only files inside the calling session's own chat directories are readable. `im_read_file` stages
+ * under `<cwd>/.dsh/im/<sha256(chatKey)[:8]>/<seq.idx-name>`; the tool resolves the chat keys from the
+ * session bindings (and hosted ancestors) and refuses any other chat directory. Absolute paths returned
+ * by `im_read_file` and cwd-/root-relative paths are accepted. Symlinks (anywhere below the chat root),
+ * paths escaping the allowed roots, binary files (known binary extensions, NUL bytes or invalid UTF-8)
+ * and files over 64 KiB are refused.
+ *
+ * @param {string} cwdConfig - session working directory.
+ * @param {string | undefined} inboundDirConfig - override of the `.dsh/im` base directory (absolute or cwd-relative).
+ * @param {unknown} inputPath - path supplied by the model.
+ * @param {string[]} allowedChatDirs - chat directory names granted to the calling session.
+ * @returns {Promise<{ path: string, bytes: number, text: string }>}
+ */
+export async function readInboundFile(cwdConfig, inboundDirConfig, inputPath, allowedChatDirs) {
+  const { real, stat, displayPath } = await resolveInboundPath(cwdConfig, inboundDirConfig, inputPath, allowedChatDirs)
   const extension = path.extname(real).slice(1).toLowerCase()
   if (BINARY_EXTENSIONS.has(extension)) {
     throw new KbError(`binary file type .${extension || '?'} is not readable as text; use im_read_image for images`, 'invalid')
   }
-  const stat = await fs.promises.stat(real)
-  if (!stat.isFile()) throw new KbError('inbound path is not a regular file', 'invalid')
   if (stat.size > MAX_INBOUND_READ_BYTES) {
     throw new KbError(`file is ${stat.size} bytes, over the ${MAX_INBOUND_READ_BYTES}-byte limit`, 'limit')
   }
@@ -559,9 +585,6 @@ export async function readInboundFile(cwdConfig, inboundDirConfig, inputPath, al
   } catch {
     throw new KbError('binary or non-UTF-8 file is not readable as text', 'invalid')
   }
-  const displayPath = isInside(cwdReal, real)
-    ? path.relative(cwdReal, real).split(path.sep).join('/')
-    : path.basename(real)
   return { path: displayPath, bytes: bytes.byteLength, text }
 }
 

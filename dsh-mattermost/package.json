@@ -3,13 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Minimal Mattermost platform plugin PoC for the DSH IM runtime (Satori adapter, connector registration, thread router and read-only dept-kb tools).",
+  "description": "Mattermost platform plugin PoC for the DSH IM runtime (Satori adapter, connector, thread router, read-only KB/code tools, attachment extraction and Python sandbox).",
   "main": "./src/index.js",
   "exports": {
     ".": "./src/index.js",
     "./connector": "./src/connector.js",
     "./router": "./src/router.js",
     "./kb-tools": "./src/kb-tools.js",
+    "./business-tools": "./src/tools/index.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },

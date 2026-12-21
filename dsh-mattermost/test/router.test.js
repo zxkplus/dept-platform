@@ -6,6 +6,7 @@ import path from 'node:path'
 import { h } from '@deepseek-ai/satori-element'
 import {
   apply, Config as RouterConfig, createMessageHandler, createSendGuard, DEFAULT_TOOL_ALLOW, threadTargetOf,
+  triggerHeader,
 } from '../src/router.js'
 import { pathToFileURL } from 'node:url'
 
@@ -45,6 +46,8 @@ function messageFixture(overrides = {}) {
     id: 'post-1',
     chat: { key: 'mattermost:bot-id|chan-1', ref: { id: 'chan-1', type: 'group' }, bot: 'mattermost:bot-id', source: 'im-connector:bot' },
     thread: { id: 'root-1', root: 'root-1' },
+    sender: { id: 'user-1', name: 'tester' },
+    seq: 7,
     addressed: true,
     ...overrides,
   }
@@ -124,6 +127,7 @@ test('router handles addressed Mattermost messages in one session per thread', a
       content: [first],
       trigger: first,
       media: true,
+      header: '<im-trigger v="1" user="user-1" seq="7" />',
     },
   })
 
@@ -140,6 +144,14 @@ test('router handles addressed Mattermost messages in one session per thread', a
   })
   await handler({ message: other, source, bot }, next)
   assert.equal(im.ensured[2].key, 'im:thread:mattermost:bot-id|chan-1:post-3')
+})
+
+test('triggerHeader validates the Mattermost user id and is omitted for malformed senders', () => {
+  assert.equal(triggerHeader({ sender: { id: 'abc_123-XYZ' }, seq: 12 }), '<im-trigger v="1" user="abc_123-XYZ" seq="12" />')
+  assert.equal(triggerHeader({ sender: { id: 'user-1' } }), '<im-trigger v="1" user="user-1" seq="0" />')
+  for (const sender of [{}, { id: '' }, { id: 'bad id' }, { id: 'a"b' }, { id: '<x>' }, { id: 'x'.repeat(97) }]) {
+    assert.equal(triggerHeader({ sender, seq: 1 }), undefined, JSON.stringify(sender))
+  }
 })
 
 test('router ignores non-addressed, non-writable and other-platform messages', async () => {

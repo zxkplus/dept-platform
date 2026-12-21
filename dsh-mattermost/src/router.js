@@ -29,11 +29,13 @@ import z from '@deepseek-ai/schemastery'
 import { fromMarkdown } from '@deepseek-ai/cordis-plugin-im-markdown'
 import { isAllowedEmojiName, isAllowedMentionLabel } from './adapter/modes/render.js'
 
-/** Default tool restriction of the hosted session (read-only KB + IM tools). */
+/** Default tool restriction of the hosted session (IM + read-only KB/code + sandbox/attachment tools; t13). */
 export const DEFAULT_TOOL_ALLOW = [
   'im_read', 'im_history', 'im_read_image', 'im_read_file',
   'im_send', 'im_reply', 'im_send_file',
   'kb_search', 'kb_read', 'read_inbound_file',
+  'search_code', 'read_code', 'list_code_files', 'repo_info',
+  'execute_python', 'read_attachment',
 ]
 
 /** Default maximum inline `data:` / `base64:` payload accepted by the media guard (10 MiB). */
@@ -79,6 +81,20 @@ export function threadTargetOf(message) {
 }
 
 /**
+ * Per-turn trigger header for write-tool authorization (t13/t14 design §5).
+ * The identity tracker parses this exact prefix from the claimed IM message.  Returns `undefined`
+ * for a malformed sender id; write tools then fail closed rather than trusting an unverified id.
+ * @param {object} message - `ImMessage` with `sender.id`.
+ * @returns {string | undefined}
+ */
+export function triggerHeader(message) {
+  const userId = message?.sender?.id
+  if (typeof userId !== 'string' || !/^[A-Za-z0-9_-]{1,96}$/.test(userId)) return undefined
+  const seq = Number.isSafeInteger(message?.seq) && message.seq >= 0 ? message.seq : 0
+  return `<im-trigger v="1" user="${userId}" seq="${seq}" />`
+}
+
+/**
  * Create the `im/message` waterfall listener.
  * @param {object} config - resolved router config.
  * @param {object} im - `ctx.im` (only `sessions` is used).
@@ -108,12 +124,14 @@ export function createMessageHandler(config, im) {
         threadRoot,
       },
     })
+    const header = triggerHeader(message)
     await im.sessions.deliver(record.sessionId, {
       id: message.key,
       mode: config.delivery,
       content: [message],
       trigger: message,
       media: true,
+      ...(header === undefined ? {} : { header }),
     })
     return { kind: 'handled', by: 'mattermost-router', sessions: [record.sessionId] }
   }

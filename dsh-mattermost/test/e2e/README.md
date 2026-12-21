@@ -91,6 +91,16 @@ cd /home/industai/workspace/dept-platform
 - 回答引用 dept-kb 里的纯文本路径；不出现 `bash`/`write`/`edit`/通用 `read` 工具调用；
 - `restrict.allow` 外的工具（如 `bash`、`write`）在会话工具目录中不可见。
 
+### 4b. 代码只读 / Python 绘图（t13，需 DEPT_CODE_DIR / Docker 沙箱）
+
+- 配置 `DEPT_CODE_DIR` 指向含 `measure_project` / `srv-profilometer-measurement` 的源码 mirror；问“某个函数在哪/读某文件某几行”：
+  - 断言调用 `search_code` / `read_code` / `list_code_files` / `repo_info`，回答带 `repo/path:line` 与 commit；
+  - `.env`/密钥文件被拒绝；越界 repo 返回 unavailable/invalid；工具集仍无 bash/read/grep。
+- 让 bot 画图（如 `@bot 画一个正弦波并发送`）：
+  - 断言调用 `execute_python`，结果 `images[].path` 为 `outbox/artifacts/<uuid>/...png`；
+  - 随后 `im_send_file` 成功发布，Mattermost 下载字节与 outbox 文件一致；
+  - 沙箱不可用/未开启时 `execute_python` 返回 `unavailable`，不执行主机命令。
+
 ## 5. 图片 / 文件回复
 
 `workspace/outbox/` 放 `sample.png`、`sample.txt`（仓库已带）。让 bot 发送（或通过测试 fixture 调
@@ -119,13 +129,14 @@ cd /home/industai/workspace/dept-platform
 
 - 消息内容出现媒体标签（`[image: ...]` / `[file: ...]` 对应元素；或 `im_history`/`im_read` 可见）；
 - 图片：`im_read_image` 返回图片内容，模型能描述图片；
-- 非图片文本附件（如 `.txt`）：模型先 `im_read_file` 得到 `.dsh/im/<chat-dir>/<seq.idx-name>` 路径（`<chat-dir>` 为
-  `sha256(chatKey)[:8]`），再调用 `read_inbound_file` 读取正文；断言工具结果 `text` 含文件内容，且结果中 `path` 为
-  `.dsh/im/<chat-dir>/...` 相对路径；
+- 非图片附件：模型先 `im_read_file` 得到 `.dsh/im/<chat-dir>/<seq.idx-name>` 路径（`<chat-dir>` 为
+  `sha256(chatKey)[:8]`），再用 `read_attachment` 提取正文（PDF/PPTX/DOCX/XLSX/文本；纯文本也可用
+  `read_inbound_file`）；断言工具结果 `text` 含文件内容且 `path` 为 `.dsh/im/<chat-dir>/...` 相对路径；
 - `read_inbound_file` 越界用例：`/etc/passwd`、`outbox/sample.txt`、`.dsh/im/../...`、`.dsh/im` 内符号链接、
   另一 chat 目录（`.dsh/im/<other-chat-hash>/...`）、含 NUL/非 UTF-8 的二进制文件、`.pdf` 等二进制扩展名、
   >64 KiB 文件均应被拒绝（tool result 报错，不返回正文）；
-- 二进制文档（PDF/Office）不承诺正文提取：模型应直接说明无法读取文本，不得假装读过；
+- `read_attachment` 越界/限制用例：另一 chat 目录、`/etc/passwd`、符号链接、图片附件（提示用 `im_read_image`）、
+  不支持的扩展名（返回 `note`，不得编造）均应被拒绝或按 note 说明；>50 MiB 文件返回 limit；
 - 伪造/越界的 `satori:` URL、把 fileId 放到别的 post/channel：内部路由返回 403/404，不读取文件。
 
 也可直接检查内部路由（需在 DSH 进程上下文或单测里）：

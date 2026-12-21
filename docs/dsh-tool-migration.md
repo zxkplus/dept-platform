@@ -3,6 +3,8 @@
 > 基线：`dept-platform` 分支 `feat/dsh-mattermost`（PoC 已从 rc.2 切到官方 DSH 0.3.0-rc.4，见 [`dsh-runtime-rc4.md`](dsh-runtime-rc4.md)）。
 > 范围：把现有 `bot/code_access.py`、`bot/device_access.py`、`bot/code_runner.py`、`bot/chat_files.py` 的能力迁成 DSH tools，**不修改现有 Python bot 的生产行为**，不切换生产 bot。本文是 t13/t14 的实现合同。
 
+> **实施状态（t13，已提交待复核）**：代码只读、`execute_python`、`read_attachment` 已按本文实现：`bot/dsh_tool_bridge.py`（`code.*` / `python.run` / `chat.extract_text` ops）、`src/tools/{identity,bridge-client,code-tools,python-tool,attachment-tools,index,common}.js`、router delivery `header`、preset `mc-business-tools` 行与 6 个新 allow-list 工具、persona 更新。deploy_1 只读/写工具及按用户写授权仍由 t14 按本文 §4.2/§4.3/§5 接入（bridge 的 `device.*` op 与 `device-tools.js` 尚未加入；identity tracker/`writeUsers` 基础已就绪）。t13 验证：`node --test` 64/64、`python3 -m unittest ... test_dsh_tool_bridge.py` 8/8、`--dump-config` exit 0 / 1541 行 / stderr 空、`tools/dsh --no-open --port 0` 启动成功。
+
 ---
 
 ## 1. 决策摘要
