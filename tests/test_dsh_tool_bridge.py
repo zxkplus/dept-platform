@@ -65,6 +65,7 @@ class BridgeProtocolTests(unittest.TestCase):
     def test_unconfigured_backends_are_unavailable(self) -> None:
         for payload in (
             {"v": 1, "op": "code.repo_info", "args": {}},
+            {"v": 1, "op": "device.system_status", "args": {}},
             {"v": 1, "op": "python.run", "args": {"code": "print(1)", "artifact_dir": "/tmp"}},
         ):
             code, response, _ = run_bridge(payload)
@@ -367,6 +368,209 @@ class BridgeHandlerTests(unittest.TestCase):
             self.assertEqual(response["result"]["note"], "", path.name)
             self.assertIn(marker, response["result"]["text"], path.name)
 
+
+class DeviceBridgeTests(unittest.TestCase):
+    class FakeDevice:
+        def __init__(self):
+            self.calls = []
+
+        def fetched_at(self):
+            return "2026-01-01T00:00:00+08:00"
+
+        def system_status(self):
+            return {"version": "1.2.3"}
+
+        def docker_ps(self):
+            return "profilometer-measurement|Up|img"
+
+        def docker_logs(self, container, tail):
+            self.calls.append(("docker_logs", container, tail))
+            return "line-1\nline-2"
+
+        def disk(self):
+            return "df output"
+
+        def uptime(self):
+            return "up 1 day"
+
+        def list_models(self):
+            return {"total": 1, "items": [{"id": "m1"}]}
+
+        def list_runs(self, model_id, limit):
+            self.calls.append(("list_runs", model_id, limit))
+            return {"model_id": model_id, "total": 1, "items": []}
+
+        def get_run(self, run_id, tail_logs):
+            self.calls.append(("get_run", run_id, tail_logs))
+            return {"id": run_id, "logs_count": 2}
+
+        def get_model_summary(self, model_id):
+            self.calls.append(("get_model_summary", model_id))
+            return {"id": model_id, "revision": 81}
+
+        def read_model_path(self, model_id, path):
+            self.calls.append(("read_model_path", model_id, path))
+            return {"model_id": model_id, "path": path, "value": 1}
+
+        def update_model(self, model_id, expected_revision, changes, dry_run=False):
+            self.calls.append(("update_model", model_id, expected_revision, changes, dry_run))
+            return {"model_id": model_id, "revision": expected_revision, "changed": True,
+                    "dry_run": dry_run, "changes": []}
+
+        def trial_model(self, model_id, run_id, role, image_index=None, item_id="", changes=None, job_kind=""):
+            self.calls.append(("trial_model", model_id, run_id, role, image_index, item_id, changes, job_kind))
+            return {"model_id": model_id, "run_id": run_id, "role": role, "trial_project_id": "trial-1",
+                    "job_id": "job-1", "job_state": "succeeded", "targets": []}
+
+    def setUp(self) -> None:
+        self.device = self.FakeDevice()
+        self.patch_device = patch.object(
+            bridge.device_access, "device_access_from_env", return_value=self.device,
+        )
+        self.patch_device.start()
+        self.addCleanup(self.patch_device.stop)
+        self.write_env = patch.dict(os.environ, {"SUPERAGENT_WRITE_USERS": "alice"})
+        self.write_env.start()
+        self.addCleanup(self.write_env.stop)
+
+    def test_read_tools_dispatch_and_keep_deploy1_payload_shape(self) -> None:
+        status = bridge.handle_request({"v": 1, "op": "device.system_status", "args": {}})
+        self.assertEqual(status["ok"], True)
+        self.assertEqual(status["result"]["tool"], "deploy1_system_status")
+        self.assertEqual(status["result"]["device"], "deploy_1")
+        self.assertEqual(status["result"]["fetched_at"], "2026-01-01T00:00:00+08:00")
+        self.assertEqual(status["result"]["data"], {"version": "1.2.3"})
+
+        logs = bridge.handle_request({
+            "v": 1, "op": "device.docker_logs",
+            "args": {"container": "measure-v2", "tail": 5},
+        })
+        self.assertEqual(logs["result"]["tool"], "deploy1_docker_logs")
+        self.assertEqual(logs["result"]["container"], "measure-v2")
+        self.assertIn("line-1", logs["result"]["logs"])
+        self.assertIn(("docker_logs", "measure-v2", 5), self.device.calls)
+
+        runs = bridge.handle_request({"v": 1, "op": "device.list_runs", "args": {"model_id": "m1", "limit": 3}})
+        self.assertEqual(runs["result"]["tool"], "deploy1_list_runs")
+        self.assertIn(("list_runs", "m1", 3), self.device.calls)
+        run = bridge.handle_request({"v": 1, "op": "device.get_run", "args": {"run_id": "r1", "tail_logs": 2}})
+        self.assertEqual(run["result"]["id"], "r1")
+        self.assertIn(("get_run", "r1", 2), self.device.calls)
+        model = bridge.handle_request({"v": 1, "op": "device.get_model", "args": {"model_id": "m1"}})
+        self.assertEqual(model["result"]["revision"], 81)
+        read = bridge.handle_request({
+            "v": 1, "op": "device.read_model",
+            "args": {"model_id": "m1", "path": "/localization/algorithm/edit"},
+        })
+        self.assertEqual(read["result"]["tool"], "deploy1_read_model")
+        self.assertIn(("read_model_path", "m1", "/localization/algorithm/edit"), self.device.calls)
+
+    def test_write_requires_actor_and_write_users_even_for_dry_run(self) -> None:
+        request = {
+            "v": 1, "op": "device.update_model",
+            "args": {"model_id": "m1", "expected_revision": 81, "dry_run": True,
+                     "changes": [{"path": "/name", "value": "new"}]},
+        }
+        for actor in (None, {}, {"mattermostUserId": "bob"}, {"mattermostUserId": "bad id"}):
+            response = bridge.handle_request({**request, **({"actor": actor} if actor is not None else {})})
+            self.assertEqual(response["error"]["code"], "unauthorized", actor)
+        self.assertEqual(self.device.calls, [])
+
+        trial_request = {
+            "v": 1, "op": "device.trial_model",
+            "args": {"model_id": "m1", "run_id": "r1", "role": "localization"},
+        }
+        for actor in (None, {"mattermostUserId": "bob"}):
+            response = bridge.handle_request({**trial_request, **({"actor": actor} if actor is not None else {})})
+            self.assertEqual(response["error"]["code"], "unauthorized", actor)
+        self.assertEqual(self.device.calls, [])
+
+    def test_authorized_write_and_trial_forward_arguments_and_actor(self) -> None:
+        actor = {"mattermostUserId": "alice"}
+        changes = [{"path": "/name", "value": "trial-name"}]
+        update = bridge.handle_request({
+            "v": 1, "op": "device.update_model", "actor": actor,
+            "args": {"model_id": "m1", "expected_revision": 81, "dry_run": True, "changes": changes},
+        })
+        self.assertEqual(update["ok"], True, update)
+        self.assertEqual(update["result"]["tool"], "deploy1_update_model")
+        self.assertEqual(update["result"]["device"], "deploy_1")
+        self.assertIn(("update_model", "m1", 81, changes, True), self.device.calls)
+
+        trial = bridge.handle_request({
+            "v": 1, "op": "device.trial_model", "actor": actor,
+            "args": {"model_id": "m1", "run_id": "r1", "role": "measurement",
+                     "image_index": 0, "item_id": "tooth-outer", "changes": changes, "job_kind": "run"},
+        })
+        self.assertEqual(trial["ok"], True, trial)
+        self.assertEqual(trial["result"]["tool"], "deploy1_trial_model")
+        self.assertEqual(trial["result"]["trial_project_id"], "trial-1")
+        self.assertIn(
+            ("trial_model", "m1", "r1", "measurement", 0, "tooth-outer", changes, "run"),
+            self.device.calls,
+        )
+        self.assertEqual(sum(1 for call in self.device.calls if call[0] == "trial_model"), 1)
+
+    def test_write_validation_missing_revision_or_protected_field_maps_to_invalid(self) -> None:
+        actor = {"mattermostUserId": "alice"}
+        no_revision = bridge.handle_request({
+            "v": 1, "op": "device.update_model", "actor": actor,
+            "args": {"model_id": "m1", "changes": [{"path": "/name", "value": "x"}]},
+        })
+        self.assertEqual(no_revision["error"]["code"], "invalid")
+        bad_changes = bridge.handle_request({
+            "v": 1, "op": "device.update_model", "actor": actor,
+            "args": {"model_id": "m1", "expected_revision": 81, "changes": []},
+        })
+        self.assertEqual(bad_changes["error"]["code"], "invalid")
+        bad_container = bridge.handle_request({
+            "v": 1, "op": "device.docker_logs", "args": {"container": "other"},
+        })
+        self.assertEqual(bad_container["error"]["code"], "invalid")
+        self.assertEqual(self.device.calls, [])
+
+    def test_real_device_access_rejects_protected_field_and_dry_run_does_not_write(self) -> None:
+        from device_access import DeviceAccess
+
+        model = {
+            "id": "m1", "name": "old", "revision": 7, "items": [{"id": "tooth-outer", "name": "t"}],
+            "bottleHeight": 10,
+        }
+        device = DeviceAccess(host="deploy1.invalid", user="u", http_base="http://deploy1.invalid",
+                              backup_dir=tempfile.mkdtemp())
+        actor = {"mattermostUserId": "alice"}
+        with patch.object(bridge.device_access, "device_access_from_env", return_value=device), \
+                patch.object(device, "_http_get", return_value=model), \
+                patch.object(device, "_http_put") as put, \
+                patch.object(device, "_backup_model") as backup:
+            protected = bridge.handle_request({
+                "v": 1, "op": "device.update_model", "actor": actor,
+                "args": {"model_id": "m1", "expected_revision": 7,
+                         "changes": [{"path": "/items/0/id", "value": "hacked"}]},
+            })
+            self.assertEqual(protected["error"]["code"], "invalid", protected)
+            put.assert_not_called()
+            backup.assert_not_called()
+
+            dry = bridge.handle_request({
+                "v": 1, "op": "device.update_model", "actor": actor,
+                "args": {"model_id": "m1", "expected_revision": 7, "dry_run": True,
+                         "changes": [{"path": "/name", "value": "new"}]},
+            })
+            self.assertEqual(dry["ok"], True, dry)
+            self.assertEqual(dry["result"]["dry_run"], True)
+            self.assertEqual(dry["result"]["changed"], True)
+            put.assert_not_called()
+            backup.assert_not_called()
+
+            conflict_model = {**model, "revision": 8}
+            with patch.object(device, "_http_get", return_value=conflict_model):
+                conflict = bridge.handle_request({
+                    "v": 1, "op": "device.update_model", "actor": actor,
+                    "args": {"model_id": "m1", "expected_revision": 7, "dry_run": True,
+                             "changes": [{"path": "/name", "value": "new"}]},
+                })
+            self.assertEqual(conflict["error"]["code"], "conflict", conflict)
 
 # Small helper kept at module level so the fake accessor above stays readable.
 class FakeHit:

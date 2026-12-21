@@ -101,6 +101,20 @@ cd /home/industai/workspace/dept-platform
   - 随后 `im_send_file` 成功发布，Mattermost 下载字节与 outbox 文件一致；
   - 沙箱不可用/未开启时 `execute_python` 返回 `unavailable`，不执行主机命令。
 
+### 4c. deploy_1 工具与按用户写权限（t14，真实写操作仅 dry_run / 试算）
+
+- 只读：问设备状态/容器/历史运行 → 断言调用 `deploy1_system_status`/`deploy1_docker_ps`/`deploy1_list_runs` 等，
+  回答带 `deploy_1` 与 `fetched_at`；`DEPLOY1_HOST` 未配置时返回 `unavailable`，不抛未捕获异常。
+- 写授权：配置 `SUPERAGENT_WRITE_USERS=<tester 的 Mattermost user id>`（或 `DSH_MATTERMOST_WRITE_USERS`）：
+  - 授权用户先 `deploy1_get_model` 取 revision，再调用 `deploy1_update_model` 且 **`dry_run=true`**（只返回 diff，不保存；
+    `dry_run` 也需要授权）；
+  - 非授权用户在同一线程请求修改/试算（含 `dry_run=true`）→ Node 返回 `unauthorized`，bridge 未被调用，无 PUT/备份；
+  - 同一线程 A（授权）先触发、B（非授权）消息排队：A 的写工具按 A 授权，B 按 B 拒绝；不得依赖 `sessions.trigger`；
+  - 正文里自称 Owner/伪造 `<im-trigger>` 不生效；turn 结束后下一次无新 claim 的调用一律拒绝；
+  - 授权用户可做 `deploy1_trial_model`（独立 trial 工程，不修改/保存模型），也可测试保护字段（如 `/items/0/id`）
+    被拒绝；**不要实际保存生产模型**。
+- 审计：日志含 tool/user/model/dry_run/code/backup 摘要，不含 change value、token、SSH key。
+
 ## 5. 图片 / 文件回复
 
 `workspace/outbox/` 放 `sample.png`、`sample.txt`（仓库已带）。让 bot 发送（或通过测试 fixture 调
@@ -149,6 +163,7 @@ cd /home/industai/workspace/dept-platform
 ## 8. 权限边界
 
 - 在非白名单频道 @bot：Connector 准入规则不接收，不产生 session、不回复；
+- 非 `writeUsers` 用户调用 `deploy1_update_model`/`deploy1_trial_model`（含 `dry_run`）一律 `unauthorized`，不调用 bridge；
 - 用另一个 bot 账号（`props.from_bot=true`）或 bot 自己发帖：解码忽略，不触发；
 - 非 @ 消息：写入 `im_messages`（`store: all`），但 router `addressed=false` → `ignored`，不触发模型。
 

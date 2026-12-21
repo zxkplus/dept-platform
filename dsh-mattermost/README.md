@@ -5,7 +5,7 @@
 Minimal Mattermost platform plugin for the **DSH 0.3.0-rc.4** IM runtime. It keeps the Mattermost side thin:
 a Satori `Adapter` for Mattermost REST/WebSocket, a connector registration for the Bots page, a small thread ->
 hosted-session router with an outbound media guard, read-only `dept-kb`/code tools, a controlled Docker Python
-sandbox and attachment text extraction.
+sandbox, attachment text extraction and deploy_1 device tools with per-turn Mattermost-user write authorization.
 
 Design: [`../docs/dsh-mattermost-poc-design.md`](../docs/dsh-mattermost-poc-design.md)
 Transport inventory: [`../docs/mattermost-transport-map.md`](../docs/mattermost-transport-map.md)
@@ -29,9 +29,12 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
   (the model publishes only through `im_reply` / `im_send` / `im_send_file`).
 - **Tools**: only `im_read`, `im_history`, `im_read_image`, `im_read_file`, `im_send`, `im_reply`, `im_send_file`,
   `kb_search`, `kb_read`, `read_inbound_file`, `search_code`, `read_code`, `list_code_files`, `repo_info`,
-  `execute_python`, `read_attachment`. No bash / write / edit / generic fs / glob / grep / shell tools. `execute_python`
-  is the only code-execution path and always goes through the existing Docker sandbox (t13); deploy_1 read/write tools
-  are added by t14.
+  `execute_python`, `read_attachment`, `deploy1_system_status`, `deploy1_docker_ps`, `deploy1_docker_logs`,
+  `deploy1_disk`, `deploy1_uptime`, `deploy1_list_models`, `deploy1_list_runs`, `deploy1_get_run`,
+  `deploy1_get_model`, `deploy1_read_model`, `deploy1_update_model`, `deploy1_trial_model`. No bash / write / edit /
+  generic fs / glob / grep / shell tools. `execute_python` is the only code-execution path and always goes through the
+  existing Docker sandbox. The two deploy_1 write/trial tools are visible but require the current turn's Mattermost
+  user to be in `writeUsers` (default empty = deny all); see [Business tools](#business-tools-t13t14).
 - **Inbound attachments**: `im_read_file` stages a non-image attachment under the session's `.dsh/im/`; the model then
   calls `read_attachment` to extract text from PDF/PPTX/DOCX/XLSX/plain text (max 50 MiB, text ≤ 12000 chars), or
   `read_inbound_file` for plain UTF-8 text (≤ 64 KiB). Both tools only read files inside the calling session's **own
@@ -78,13 +81,14 @@ dsh-mattermost/
     connector.js               # registers platform `mattermost` with ctx.imConnector + check()
     router.js                  # im/message thread router + im/before-send media guard
     kb-tools.js                # kb_search / kb_read + read_inbound_file (.dsh/im text reader)
-    tools/                     # mc-business-tools plugin (t13)
+    tools/                     # mc-business-tools plugin (t13/t14)
       index.js                 # apply: identity tracker + code/python/attachment tools
       identity.js              # per-turn trigger user tracker (im-trigger header + inbox claimed)
       bridge-client.js         # spawns bot/dsh_tool_bridge.py, env allow-list, timeout/abort/output caps
       code-tools.js            # search_code / read_code / list_code_files / repo_info
       python-tool.js           # execute_python -> outbox/artifacts/<uuid>/ images
       attachment-tools.js      # read_attachment -> PDF/PPTX/DOCX/XLSX/text via chat_files
+      device-tools.js          # deploy1_* read tools + update/trial write tools with actor checks
       common.js                # result schema/render + exact hosted-session lookup
     adapter/
       config.js                # MattermostConfig schema
@@ -130,7 +134,7 @@ tools/setup-dsh-runtime.sh          # Node v24.22.3 + @deepseek-ai/dsh@0.3.0-rc.
 cd dsh-mattermost
 node scripts/link-runtime.mjs       # validates the rc.4 dependency set and symlinks node_modules
 # equivalent to: npm run runtime:link
-node --test                         # 64 tests
+node --test                         # 70 tests
 ```
 
 The runtime root defaults to `$HOME/.local/share/dsh-runtime` and can be overridden with `DSH_RUNTIME_ROOT`.
@@ -166,7 +170,7 @@ tools/dsh --profile mattermost-poc --dump-config | grep -nE "id: (im-http|im-cor
 
 Expected: bundles are ordered `@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`, `@deepseek-ai/dsh-im-bundle`,
 `@local/dsh-mattermost`; `--dump-config` exits 0 and contains `im-connector-mattermost`, `mattermost-router` and
-`preset-mattermost`, `mc-business-tools`. With rc.4 + t13 this is 1541 lines in the verified test home (see
+`preset-mattermost`, `mc-business-tools`. With rc.4 + t13/t14 this is 1558 lines in the verified test home (see
 `Verification evidence` below).
 
 ### Configuration
@@ -187,7 +191,9 @@ The bundle's `cordis.patch.yml` supplies defaults; the profile's `cordis.patch.y
     restrict:
       allow: [im_read, im_history, im_read_image, im_read_file, im_send, im_reply, im_send_file,
               kb_search, kb_read, read_inbound_file, search_code, read_code, list_code_files, repo_info,
-              execute_python, read_attachment]
+              execute_python, read_attachment, deploy1_system_status, deploy1_docker_ps, deploy1_docker_logs,
+              deploy1_disk, deploy1_uptime, deploy1_list_models, deploy1_list_runs, deploy1_get_run,
+              deploy1_get_model, deploy1_read_model, deploy1_update_model, deploy1_trial_model]
 ```
 
 `mc-kb-tools` also takes `cwd` (bundle default uses `DSH_MATTERMOST_CWD`, the same default as the router). If a
@@ -197,10 +203,10 @@ take the same `outboxDir` (connector option `outboxDir`, default `DSH_MATTERMOST
 `$DSH_MATTERMOST_CWD/outbox`); keep the router `outboxDir`, adapter `outboxDir` and bot option `outboxDir` aligned —
 if they differ, uploads fail closed.
 
-### Business tools (t13)
+### Business tools (t13/t14)
 
 `preset-mattermost.plugins` includes `mc-business-tools` (`@local/dsh-mattermost/business-tools`). It registers the
-t13 tools and always keeps them visible; a missing backend returns `{ ok:false, error:{ code:'unavailable', message } }`
+t13/t14 tools and always keeps them visible; a missing backend returns `{ ok:false, error:{ code:'unavailable', message } }`
 rather than removing the tool (so `restrict.allow` never references an unknown tool):
 
 - **Code (read-only)** — `search_code`, `read_code`, `list_code_files`, `repo_info` reuse `bot/code_access.py`:
@@ -214,6 +220,21 @@ rather than removing the tool (so `restrict.allow` never references an unknown t
 - **Attachments** — `read_attachment` reuses `bot/chat_files.extract_text` for PDF/PPTX/DOCX/XLSX/plain text (≤ 50 MiB,
   text ≤ 12000 chars). It reuses `read_inbound_file`'s chat-directory/path boundary and rejects images (use
   `im_read_image`).
+- **deploy_1 read-only** — `deploy1_system_status`, `deploy1_docker_ps`, `deploy1_docker_logs` (two allowlisted
+  containers), `deploy1_disk`, `deploy1_uptime`, `deploy1_list_models`, `deploy1_list_runs`, `deploy1_get_run`,
+  `deploy1_get_model`, `deploy1_read_model` reuse `bot/device_access.py` (fixed SSH commands, HTTP timeout 20/30 s,
+  model/run id and argument validation, JSON Pointer reads). No actor is required for reads; `DEPLOY1_HOST` unset
+  returns `unavailable`.
+- **deploy_1 write/trial** — `deploy1_update_model` and `deploy1_trial_model` preserve `DeviceAccess` semantics:
+  `expected_revision` optimistic lock, `MODEL_WRITE_ROOTS`/`PROTECTED_ITEM_FIELDS` protection, automatic model backup
+  before save (default `~/.local/share/superagent/model-backups`, override `DEPLOY1_BACKUP_DIR`), `dry_run=true` diff
+  without save, and trial workbench that copies the algorithm project into an independent trial project and **never
+  saves the model**. `dry_run` still requires write authorization. **Authorization**: `identity.js` resolves the
+  claimed turn's Mattermost user; `writeUsers` (`DSH_MATTERMOST_WRITE_USERS` or `SUPERAGENT_WRITE_USERS`, default empty)
+  must contain that user id, and the session must be an exact hosted session (no sub-agent inheritance, no
+  `sessions.trigger` fallback, missing header/actor → `unauthorized`). The Node wrapper checks before any bridge call;
+  the bridge re-checks the actor against `SUPERAGENT_WRITE_USERS` before calling `DeviceAccess`. Denials and outcomes
+  are logged with tool/user/model/dry_run/code/backup only — never change values, tokens or SSH keys.
 
 Default paths come from the repository layout: bridge `bot/dsh_tool_bridge.py` under `$DSH_MATTERMOST_REPO_DIR`
 (default `$HOME/workspace/dept-platform`), Python from `DSH_MATTERMOST_PYTHON` (default `python3`). The bridge is spawned
@@ -224,7 +245,7 @@ must have `requirements.txt` installed (pypdf, python-pptx, python-docx, openpyx
 enabled (`SUPERAGENT_CODE_SANDBOX=1`, image present) for `execute_python`; otherwise that tool returns `unavailable`.
 
 `mattermost-router` also emits a per-turn `<im-trigger v="1" user="..." seq="..." />` delivery header. `identity.js`
-tracks the user of each claimed turn for t14's write tools (never `sessions.trigger`); this is fail-closed when the
+tracks the user of each claimed turn for the two write tools (never `sessions.trigger`); this is fail-closed when the
 header/session is missing. `writeUsers` is empty by default and denies all writes.
 
 Environment overrides used by the bundle defaults:
@@ -234,8 +255,9 @@ Environment overrides used by the bundle defaults:
 - `DEPT_KB_DIR` — department KB root (default `$HOME/workspace/dept-kb`)
 - `DSH_MATTERMOST_REPO_DIR` / `DSH_MATTERMOST_BRIDGE_SCRIPT` / `DSH_MATTERMOST_PYTHON` — bridge repo root / script path / Python interpreter
 - `DEPT_CODE_DIR` — source-code mirror root for the code tools (default unset → `search_code` et al. return `unavailable`)
-- `DSH_MATTERMOST_WRITE_USERS` or `SUPERAGENT_WRITE_USERS` — comma-separated Mattermost user ids allowed to run write tools (t14; default empty = deny all)
+- `DSH_MATTERMOST_WRITE_USERS` or `SUPERAGENT_WRITE_USERS` — comma-separated Mattermost user ids allowed to run write tools (default empty = deny all)
 - `SUPERAGENT_CODE_SANDBOX` / `CODE_SANDBOX_IMAGE` / `CODE_SANDBOX_TIMEOUT` — enable/configure the Docker Python sandbox
+- `DEPLOY1_HOST` / `DEPLOY1_USER` / `DEPLOY1_HTTP_BASE` / `DEPLOY1_SSH_KEY` / `DEPLOY1_BACKUP_DIR` — deploy_1 device endpoint, SSH identity and backup directory (unset host → deploy_1 tools return `unavailable`)
 
 **Path assumption**: when the env vars above are unset, the bundle defaults assume this checkout sits at
 `$HOME/workspace/dept-platform/dsh-mattermost` (and `$HOME/workspace/dept-kb` for the KB). This is the machine layout the
@@ -331,6 +353,9 @@ The suite uses `node:test` and needs no network or Mattermost instance:
   `execute_python` artifact containment/cleanup/validation, `read_attachment` chat-scoped path boundary and size limits.
 - `test/business-tools.integration.test.js` — real Python bridge + temporary git mirror + staged text attachment
   end-to-end (requires `git` and the Python requirements; skipped only if the binaries are absent).
+- `test/device-tools.test.js` — deploy_1 registration/allow-list, read dispatch and argument validation, per-turn
+  user authorization for both write tools (`dry_run=true` included), unauthorized/missing actor/non-hosted/sub-agent/
+  empty writeUsers denial without bridge calls, actor forwarding, trial arguments and single-call error mapping.
 
 The Python bridge tests use `unittest`:
 
@@ -341,16 +366,18 @@ python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'
 
 Manual end-to-end steps: [`test/e2e/README.md`](test/e2e/README.md).
 
-## Verification evidence (rc.4, t12/t13)
+## Verification evidence (rc.4, t12/t13/t14)
 
 Run in `/tmp/dsh-mm-rc4/home` (isolated `DSH_HOME`; production `~/.dsh` untouched):
 
 - `tools/dsh --version` → `0.3.0-rc.4`.
-- `tools/dsh --profile mattermost-poc --dump-config` → exit 0, **1541 lines** (t13 adds `mc-business-tools`), empty stderr; contains
+- `tools/dsh --profile mattermost-poc --dump-config` → exit 0, **1558 lines** (t13/t14 add `mc-business-tools` and deploy_1 tools), empty stderr; contains
   `im-http`, `im-core`, `im-markdown`, `im`, `im-session-commands`, `im-connector`, `im-connector-mattermost`,
-  `mattermost-router`, `preset-mattermost`, `mc-business-tools` and the six t13 tools in `restrict.allow`.
-- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **64 tests / 64 pass / 0 fail**.
-- Python bridge tests: `python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'` → **8 tests / OK**.
+  `mattermost-router`, `preset-mattermost`, `mc-business-tools` and all 18 business tools in `restrict.allow`.
+- Node 24.22.3 + rc.4 包：`cd dsh-mattermost && node --test` → **70 tests / 70 pass / 0 fail**.
+- Python bridge tests: `python3 -m unittest discover -s tests -p 'test_dsh_tool_bridge.py'` → **13 tests / OK**
+  (includes deploy_1 dispatch, actor double-check, `dry_run`, protected fields and conflict mapping);
+  existing `test_device_access.py` 7/7 still passes.
 - `tools/dsh --profile mattermost-poc --no-open --port 0`（`DEPT_KB_DIR` 指向部门库）→ 打印
   `dsh web: http://127.0.0.1:<port>/?token=...`，stderr 为空，保持运行直到 25s timeout。
 - rc.4 的 `cordis-plugin-http` 仍复现 F1（`ctx.http.get(file:)` → 405）；`upload.integration.test.js` 仍通过，
@@ -421,9 +448,14 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
     the DSH process environment; if the bridge or one of its libraries is missing, that tool returns `unavailable` and
     other tools keep working. The bridge is one process per call, with stdin/stdout JSON and a fixed op table; it is not
     a general Python executor. `execute_python` additionally needs Docker (`SUPERAGENT_CODE_SANDBOX=1` + sandbox image).
-14. **Write tools are t14**: the identity tracker and `<im-trigger>` delivery header are already implemented and tested
-    fail-closed, but deploy_1 read/write tools and their preset entries are added by t14. Until then `writeUsers` has no
-    effect (there are no write tools) and `SUPERAGENT_CODE_SANDBOX` only gates `execute_python`.
+14. **Write authorization is turn-scoped**: `deploy1_update_model` / `deploy1_trial_model` (including `dry_run=true`)
+    authorize using the Mattermost user of the currently claimed turn from `<im-trigger>` + `agent/inbox/claimed`.
+    The default `followup` mode keeps turns separate; if the profile switches to `steer`, a later user's message may
+    be claimed into a running turn and become the active actor (documented design boundary; keep `followup` for
+    multi-user groups). Missing header/actor, non-hosted sessions, sub-agents and empty `writeUsers` are denied.
+    Audit currently goes to the DSH logger (tool/user/model/dry_run/code/backup only, no change values/tokens); there is
+    no separate persistent audit file yet — production should ship logs or add an audit sink. Real write/trial E2E is
+    t15 (only dry_run/trial are allowed for review; do not save production models).
 15. **Artifact retention**: `execute_python` leaves generated images under `outbox/artifacts/<uuid>/` so the model can
     pass them to `im_send_file` (empty/failed artifact directories are removed). There is no automatic pruning yet;
     operators should clean old `outbox/artifacts/*` directories periodically. `outbox/` remains the only local media

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import traceback
@@ -32,6 +33,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import chat_files  # noqa: E402
 import code_access  # noqa: E402
 import code_runner  # noqa: E402
+import device_access  # noqa: E402
 
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
@@ -44,9 +46,38 @@ OPS: dict[str, str] = {
     "code.read": "read",
     "code.list_files": "read",
     "code.repo_info": "read",
+    "device.system_status": "read",
+    "device.docker_ps": "read",
+    "device.docker_logs": "read",
+    "device.disk": "read",
+    "device.uptime": "read",
+    "device.list_models": "read",
+    "device.list_runs": "read",
+    "device.get_run": "read",
+    "device.get_model": "read",
+    "device.read_model": "read",
+    "device.update_model": "write",
+    "device.trial_model": "write",
     "python.run": "read",
     "chat.extract_text": "read",
 }
+
+WRITE_OPS = frozenset({"device.update_model", "device.trial_model"})
+DEVICE_TOOLS = {
+    "device.system_status": "deploy1_system_status",
+    "device.docker_ps": "deploy1_docker_ps",
+    "device.docker_logs": "deploy1_docker_logs",
+    "device.disk": "deploy1_disk",
+    "device.uptime": "deploy1_uptime",
+    "device.list_models": "deploy1_list_models",
+    "device.list_runs": "deploy1_list_runs",
+    "device.get_run": "deploy1_get_run",
+    "device.get_model": "deploy1_get_model",
+    "device.read_model": "deploy1_read_model",
+    "device.update_model": "deploy1_update_model",
+    "device.trial_model": "deploy1_trial_model",
+}
+ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
 
 
 class BridgeError(Exception):
@@ -101,6 +132,37 @@ def _optional_str(args: dict[str, Any], key: str, default: str = "") -> str:
     return value
 
 
+def _optional_bool(args: dict[str, Any], key: str, default: bool = False) -> bool:
+    value = args.get(key, default)
+    if not isinstance(value, bool):
+        raise BridgeError("invalid", f"{key} must be a boolean")
+    return value
+
+
+def _require_id(args: dict[str, Any], key: str) -> str:
+    value = _require_str(args, key)
+    if not ID_PATTERN.fullmatch(value):
+        raise BridgeError("invalid", f"{key} is not a valid identifier")
+    return value
+
+
+def _validate_changes(value: Any, *, required: bool = True) -> list[dict[str, Any]]:
+    if value is None:
+        if required:
+            raise BridgeError("invalid", "changes must be a non-empty list")
+        return []
+    if not isinstance(value, list):
+        raise BridgeError("invalid", "changes must be a list")
+    if required and not value:
+        raise BridgeError("invalid", "changes must be a non-empty list")
+    for change in value:
+        if not isinstance(change, dict) or "path" not in change or "value" not in change:
+            raise BridgeError("invalid", "each change must contain path and value")
+        if not isinstance(change.get("path"), str) or not change["path"].strip():
+            raise BridgeError("invalid", "change path must be a non-empty string")
+    return value
+
+
 def _repo_available_error(exc: Exception) -> BridgeError:
     message = str(exc)
     lowered = message.lower()
@@ -129,6 +191,35 @@ def _runner_error(exc: Exception) -> BridgeError:
     if "docker is not available" in lowered or "cannot start sandbox" in lowered:
         return BridgeError("unavailable", message)
     if "must be" in lowered or "longer than" in lowered or "integer" in lowered:
+        return BridgeError("invalid", message)
+    return BridgeError("backend", message)
+
+
+def _device_error(exc: Exception) -> BridgeError:
+    message = str(exc)
+    lowered = message.lower()
+    if "revision conflict" in lowered:
+        return BridgeError("conflict", message)
+    if "timed out" in lowered:
+        return BridgeError("timeout", message)
+    if "not configured" in lowered:
+        return BridgeError("unavailable", message)
+    if (
+        "not a valid identifier" in lowered
+        or "must be" in lowered
+        or "must contain" in lowered
+        or "protected" in lowered
+        or "not writable" in lowered
+        or "json pointer" in lowered
+        or "not found" in lowered
+        or "out of range" in lowered
+        or "belongs to model" in lowered
+        or "no default archived image" in lowered
+        or "no archived images" in lowered
+        or "has no " in lowered
+        or "cannot replace the whole" in lowered
+        or "trial job" in lowered
+    ):
         return BridgeError("invalid", message)
     return BridgeError("backend", message)
 
@@ -308,6 +399,99 @@ def _chat_handler(args: dict[str, Any], limits: dict[str, Any]) -> dict[str, Any
     }
 
 
+def _actor_user_id(actor: Any) -> str:
+    if not isinstance(actor, dict):
+        raise BridgeError("unauthorized", "model writes require an authorized user")
+    user_id = actor.get("mattermostUserId")
+    if not isinstance(user_id, str) or not ID_PATTERN.fullmatch(user_id):
+        raise BridgeError("unauthorized", "model writes require an authorized user")
+    return user_id
+
+
+def _device_handler(op: str, args: dict[str, Any], actor: Any) -> dict[str, Any]:
+    writing = op in WRITE_OPS
+    if writing:
+        # Double check in the bridge: Node already resolved the current turn's Mattermost user
+        # through the identity tracker and checked writeUsers.  Missing/unknown actor fails closed
+        # before any device read/write call.
+        user_id = _actor_user_id(actor)
+        if user_id not in device_access.device_write_users_from_env():
+            raise BridgeError("unauthorized", "model writes require an authorized user")
+
+    device = device_access.device_access_from_env()
+    if device is None:
+        raise BridgeError("unavailable", "deploy_1 is not configured")
+    tool = DEVICE_TOOLS[op]
+    try:
+        if op == "device.system_status":
+            result: dict[str, Any] = {"data": device.system_status()}
+        elif op == "device.docker_ps":
+            result = {"containers": device.docker_ps()[:12000]}
+        elif op == "device.docker_logs":
+            container = _require_str(args, "container")
+            if container not in device_access.DEVICE_CONTAINERS:
+                raise BridgeError("invalid", "container is not an allowed deploy_1 container")
+            tail = _optional_int(args, "tail", 80, minimum=1, maximum=200)
+            result = {"container": container, "logs": device.docker_logs(container, tail)[:20000]}
+        elif op == "device.disk":
+            result = {"df": device.disk()[:6000]}
+        elif op == "device.uptime":
+            result = {"uptime": device.uptime()[:2000]}
+        elif op == "device.list_models":
+            result = device.list_models()
+        elif op == "device.list_runs":
+            model_id = _require_id(args, "model_id")
+            limit = _optional_int(args, "limit", 20, minimum=1, maximum=100)
+            result = device.list_runs(model_id, limit)
+        elif op == "device.get_run":
+            run_id = _require_id(args, "run_id")
+            tail_logs = _optional_int(args, "tail_logs", 0, minimum=0, maximum=50)
+            result = device.get_run(run_id, tail_logs)
+        elif op == "device.get_model":
+            model_id = _require_id(args, "model_id")
+            result = device.get_model_summary(model_id)
+        elif op == "device.read_model":
+            model_id = _require_id(args, "model_id")
+            path = _optional_str(args, "path", "")
+            result = device.read_model_path(model_id, path)
+        elif op == "device.update_model":
+            model_id = _require_id(args, "model_id")
+            expected_revision = args.get("expected_revision")
+            if not _is_int(expected_revision):
+                raise BridgeError("invalid", "expected_revision must be an integer")
+            changes = _validate_changes(args.get("changes"), required=True)
+            dry_run = _optional_bool(args, "dry_run", False)
+            result = device.update_model(model_id, expected_revision, changes, dry_run=dry_run)
+        elif op == "device.trial_model":
+            model_id = _require_id(args, "model_id")
+            run_id = _require_id(args, "run_id")
+            role = _require_str(args, "role")
+            if role not in {"localization", "direction", "measurement", "search"}:
+                raise BridgeError("invalid", "role must be localization, direction, measurement, or search")
+            image_index = args.get("image_index")
+            if image_index is not None and (not _is_int(image_index) or image_index < 0):
+                raise BridgeError("invalid", "image_index must be a non-negative integer")
+            item_id = _optional_str(args, "item_id", "")
+            changes = _validate_changes(args.get("changes"), required=False)
+            job_kind = _optional_str(args, "job_kind", "")
+            if job_kind and job_kind not in {"localization_preview", "run"}:
+                raise BridgeError("invalid", "job_kind must be localization_preview or run")
+            result = device.trial_model(
+                model_id,
+                run_id,
+                role,
+                image_index=image_index,
+                item_id=item_id,
+                changes=changes,
+                job_kind=job_kind,
+            )
+        else:  # pragma: no cover - guarded by OPS
+            raise BridgeError("invalid", f"unknown device op: {op}")
+    except device_access.DeviceAccessError as exc:
+        raise _device_error(exc) from exc
+    return {"ok": True, "tool": tool, "device": "deploy_1", "fetched_at": device.fetched_at(), **result}
+
+
 def _validate_args(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise BridgeError("invalid", "args must be a JSON object")
@@ -336,6 +520,8 @@ def handle_request(request: Any) -> dict[str, Any]:
         limits = _validate_limits(request.get("limits"))
         if op.startswith("code."):
             result = _code_handler(op)(args)
+        elif op.startswith("device."):
+            result = _device_handler(op, args, request.get("actor"))
         elif op == "python.run":
             result = _python_handler(args, limits)
         elif op == "chat.extract_text":

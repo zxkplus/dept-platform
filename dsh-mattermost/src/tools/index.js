@@ -16,6 +16,7 @@ import { createIdentityTracker } from './identity.js'
 import { registerCodeTools } from './code-tools.js'
 import { registerPythonTool } from './python-tool.js'
 import { registerAttachmentTool } from './attachment-tools.js'
+import { registerDeviceTools } from './device-tools.js'
 
 const DEFAULT_TIMEOUTS = Object.freeze({
   codeMs: 30000,
@@ -86,6 +87,13 @@ export function apply(ctx, config = {}, deps = {}) {
     ...(options.inboundDir ? { inboundDir: options.inboundDir } : {}),
     maxAttachmentBytes: options.maxAttachmentBytes,
     timeouts: options.timeouts,
+  })
+  registerDeviceTools(ctx, {
+    bridge,
+    tracker,
+    writeUsers: options.writeUsers,
+    timeouts: options.timeouts,
+    logger: ctx.logger,
   })
   return { bridge, tracker, options }
 }

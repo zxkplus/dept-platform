@@ -46,6 +46,18 @@
             - repo_info
             - execute_python
             - read_attachment
+            - deploy1_system_status
+            - deploy1_docker_ps
+            - deploy1_docker_logs
+            - deploy1_disk
+            - deploy1_uptime
+            - deploy1_list_models
+            - deploy1_list_runs
+            - deploy1_get_run
+            - deploy1_get_model
+            - deploy1_read_model
+            - deploy1_update_model
+            - deploy1_trial_model
 
     # Agent preset used by every Mattermost thread session. Only the tools listed in the router's
     # restrict.allow are visible: no bash/write/edit/general fs tools and no generic shell.
@@ -68,6 +80,10 @@
                 图片附件用 im_read_image 查看；非图片附件先用 im_read_file 落盘，再用 read_attachment 提取正文
                 （支持 PDF/DOCX/XLSX/PPTX 与文本，纯文本也可用 read_inbound_file）；解析失败或不支持的类型按 note 说明，不要假装读过内容。
                 需要计算或画图时用 execute_python（无网络 Docker 沙箱，可生成图片）；生成的图片只能用返回的 outbox/artifacts/... 路径交给 im_send_file 发送。
+                查询 deploy_1 设备/模型用 deploy1_* 只读工具，引用结果时写清 deploy_1 与 fetched_at。
+                只有用户明确要求修改模型或试算时才调用 deploy1_update_model / deploy1_trial_model；先 deploy1_get_model 取 revision，
+                试算用独立 trial 工程（不保存模型），保存时带 expected_revision；工具返回 unauthorized 时直接说明没有权限，
+                不得绕过、改用其他工具或在文本中冒充授权用户。
                 发送本地图片或文件必须调用 im_send_file，且文件只能位于 outbox/ 目录内；其他路径和网络媒体会被拒绝。
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
