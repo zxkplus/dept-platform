@@ -16,6 +16,8 @@ import os
 import re
 import shlex
 import subprocess
+import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -225,6 +227,28 @@ class DeviceAccess:
         if not isinstance(data, dict):
             raise DeviceAccessError("deploy_1 write returned non-object JSON")
         return data
+
+    def _http_post(self, path: str, body: dict, timeout: int = 30) -> dict:
+        session = requests.Session()
+        session.trust_env = False
+        try:
+            response = session.post(
+                self.http_base.rstrip("/") + path, json=body, timeout=timeout
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise DeviceAccessError(f"deploy_1 HTTP POST failed: {exc}") from exc
+        if not response.ok:
+            detail = response.text[:1000].strip()
+            raise DeviceAccessError(
+                f"deploy_1 HTTP POST failed (HTTP {response.status_code}): {detail}"
+            )
+        try:
+            data = response.json()
+        except Exception as exc:  # noqa: BLE001
+            raise DeviceAccessError("deploy_1 POST returned non-JSON response") from exc
+        if isinstance(data, dict):
+            return data
+        raise DeviceAccessError("deploy_1 POST returned non-object JSON")
 
     def list_models(self) -> dict:
         data = self._http_get("/machine-mvp/models")
@@ -504,7 +528,338 @@ class DeviceAccess:
                 summary["results_note"] = "结果过大，已只保留 results_count"
         if isinstance(logs, list) and log_tail:
             summary["logs_tail"] = logs[-log_tail:]
+        images = []
+        for index, image in enumerate(data.get("images") or []):
+            if not isinstance(image, dict):
+                continue
+            images.append(
+                {
+                    "index": index,
+                    "captureID": image.get("captureID"),
+                    "acquisitionRunID": image.get("acquisitionRunID"),
+                    "cameraID": image.get("cameraID"),
+                    "serial": image.get("serial"),
+                    "purpose": image.get("purpose"),
+                    "itemID": image.get("itemID"),
+                    "imageIndex": image.get("imageIndex"),
+                    "searchRotation": image.get("searchRotation"),
+                }
+            )
+        if images:
+            summary["images"] = images
+        manual = data.get("manual") or {}
+        searches = manual.get("searches") if isinstance(manual, dict) else None
+        if isinstance(searches, dict):
+            summary["search_items"] = [
+                {
+                    "item_id": item_id,
+                    "selectedCaptureID": value.get("selectedCaptureID"),
+                    "candidate_count": len(value.get("candidates") or []),
+                }
+                for item_id, value in searches.items()
+                if isinstance(value, dict)
+            ]
         return summary
+
+    def trial_model(
+        self,
+        model_id: Any,
+        run_id: Any,
+        role: Any,
+        image_index: Any = None,
+        item_id: Any = "",
+        changes: Any = None,
+        job_kind: Any = "",
+        timeout: int = 120,
+    ) -> dict:
+        """Run the measurement trial workbench against an archived run image.
+
+        The trial uses the *current* model's algorithm project and the chosen
+        archived image.  Candidate changes use the same JSON Pointer paths as
+        update_model; they are applied to the copied project only and never
+        saved to the model.
+        """
+
+        model = _validate_id(model_id, "model_id")
+        run = _validate_id(run_id, "run_id")
+        role = str(role or "").strip()
+        if role not in {"localization", "direction", "measurement", "search"}:
+            raise DeviceAccessError(
+                "role must be localization, direction, measurement, or search"
+            )
+        if changes is None:
+            changes = []
+        if not isinstance(changes, list):
+            raise DeviceAccessError("changes must be a list")
+
+        model_data = self._http_get("/machine-mvp/models/" + model)
+        run_data = self._http_get("/machine-mvp/runs/" + run)
+        if not isinstance(model_data, dict) or not isinstance(run_data, dict):
+            raise DeviceAccessError("deploy_1 model/run response is not an object")
+        if run_data.get("modelID") != model:
+            raise DeviceAccessError(
+                f"run {run} belongs to model {run_data.get('modelID')}, not {model}"
+            )
+
+        prefix: list[str]
+        if role == "localization":
+            binding = (model_data.get("localization") or {}).get("algorithm")
+            prefix = ["localization", "algorithm", "edit"]
+        elif role == "direction":
+            binding = (model_data.get("direction") or {}).get("algorithm")
+            prefix = ["direction", "algorithm", "edit"]
+        else:
+            item_id = str(item_id or "").strip()
+            if not item_id:
+                raise DeviceAccessError(
+                    f"role {role} requires item_id (for example tooth-outer)"
+                )
+            items = model_data.get("items") or []
+            found = next(
+                (
+                    (index, item)
+                    for index, item in enumerate(items)
+                    if isinstance(item, dict) and item.get("id") == item_id
+                ),
+                None,
+            )
+            if found is None:
+                raise DeviceAccessError(f"model item not found: {item_id}")
+            item_index, item = found
+            field = "algorithm" if role == "measurement" else "searchAlgorithm"
+            binding = item.get(field)
+            prefix = ["items", str(item_index), field, "edit"]
+        if not isinstance(binding, dict):
+            raise DeviceAccessError(f"model has no {role} algorithm binding")
+        project_id = _validate_id(binding.get("projectID"), "projectID")
+        if not isinstance(binding.get("edit"), dict):
+            raise DeviceAccessError(f"model has no frozen {role} edit")
+
+        images = run_data.get("images") or []
+        if not isinstance(images, list) or not images:
+            raise DeviceAccessError("the historical run has no archived images")
+        if image_index is None:
+            if role == "localization":
+                image = next(
+                    (
+                        item
+                        for item in images
+                        if isinstance(item, dict) and item.get("purpose") == "定位图"
+                    ),
+                    None,
+                )
+            elif role == "measurement":
+                image = next(
+                    (
+                        item
+                        for item in images
+                        if isinstance(item, dict) and item.get("itemID") == item_id
+                    ),
+                    None,
+                )
+            elif role == "search":
+                selected = (
+                    ((run_data.get("manual") or {}).get("searches") or {}).get(item_id)
+                    or {}
+                ).get("selectedCaptureID")
+                image = next(
+                    (
+                        item
+                        for item in images
+                        if isinstance(item, dict) and item.get("captureID") == selected
+                    ),
+                    None,
+                ) or next(
+                    (
+                        item
+                        for item in images
+                        if isinstance(item, dict) and item.get("searchRotation")
+                    ),
+                    None,
+                )
+            else:
+                image = None
+            if image is None:
+                raise DeviceAccessError(
+                    f"no default archived image for role {role}; pass image_index"
+                )
+        else:
+            try:
+                index = int(image_index)
+            except (TypeError, ValueError) as exc:
+                raise DeviceAccessError("image_index must be an integer") from exc
+            if index < 0 or index >= len(images):
+                raise DeviceAccessError("image_index is out of range")
+            image = images[index]
+            if not isinstance(image, dict):
+                raise DeviceAccessError("selected archived image is invalid")
+        try:
+            selected_run_image_index = next(
+                position for position, candidate in enumerate(images) if candidate is image
+            )
+        except StopIteration:
+            selected_run_image_index = None
+
+        image_index_actual = image.get("imageIndex")
+        if image_index_actual is None:
+            image_index_actual = 0
+        try:
+            image_index_actual = int(image_index_actual)
+        except (TypeError, ValueError):
+            image_index_actual = 0
+        capture_id = str(image.get("captureID") or "")
+        acquisition_run_id = str(image.get("acquisitionRunID") or "")
+        camera_id = str(image.get("cameraID") or "")
+        if not capture_id or not acquisition_run_id or not camera_id:
+            raise DeviceAccessError("archived image is missing capture/acquisition metadata")
+
+        source = self._http_get("/measurement-projects/" + project_id)
+        if not isinstance(source, dict):
+            raise DeviceAccessError("source measurement project response is not an object")
+        base_edit = copy.deepcopy(binding["edit"])
+        base_edit["detectionAssetID"] = ""
+        copied = self._http_post(
+            "/measurement-projects/" + project_id + "/copy",
+            {
+                "requestID": str(uuid.uuid4()),
+                "expectedRevision": source.get("revision"),
+                "name": f"试算 · {model_data.get('name', model)} · {role} · {run[:8]}",
+                "editDTO": base_edit,
+                "uiState": {"hiddenToolIDs": [], "toolOrder": []},
+            },
+        )
+        trial_project_id = _validate_id(copied.get("id"), "trial project id")
+        asset = self._http_post(
+            "/measurement-assets/from-capture",
+            {
+                "projectID": trial_project_id,
+                "name": str(image.get("purpose") or "试算图"),
+                "purpose": "detection",
+                "captureID": capture_id,
+                "runID": acquisition_run_id,
+                "cameraID": camera_id,
+                "imageIndex": image_index_actual,
+                "conversion": {
+                    "pixelFormat": "GRAY8",
+                    "alpha": "reject",
+                    "bitDepth": "shift_valid_bits",
+                },
+            },
+            timeout=60,
+        )
+        asset_id = _validate_id(asset.get("id"), "trial asset id")
+        trial_edit = copy.deepcopy(copied.get("edit") or base_edit)
+        trial_edit["detectionAssetID"] = asset_id
+
+        applied: list[dict] = []
+        for change in changes:
+            if not isinstance(change, dict) or "path" not in change or "value" not in change:
+                raise DeviceAccessError("each change must contain path and value")
+            parts = _pointer_parts(change["path"])
+            if parts[: len(prefix)] != prefix:
+                raise DeviceAccessError(
+                    "trial change path must start with /"
+                    + "/".join(_pointer_escape(part) for part in prefix)
+                )
+            relative = parts[len(prefix) :]
+            if not relative:
+                raise DeviceAccessError("trial change cannot replace the whole edit")
+            old = copy.deepcopy(_get_pointer(trial_edit, relative))
+            _set_pointer(trial_edit, relative, copy.deepcopy(change["value"]))
+            new = _get_pointer(trial_edit, relative)
+            if old != new:
+                applied.append(
+                    {
+                        "path": "/" + "/".join(_pointer_escape(part) for part in parts),
+                        "old": old,
+                        "new": new,
+                    }
+                )
+
+        kind = str(job_kind or "").strip() or (
+            "localization_preview"
+            if role in {"localization", "direction"}
+            else "run"
+        )
+        if kind not in {"localization_preview", "run"}:
+            raise DeviceAccessError("job_kind must be localization_preview or run")
+        job = self._http_post(
+            "/measurement-projects/" + trial_project_id + "/jobs",
+            {
+                "requestID": str(uuid.uuid4()),
+                "kind": kind,
+                "expectedRevision": copied.get("revision"),
+                "editRevision": str(uuid.uuid4()),
+                "previewToken": str(uuid.uuid4()),
+                "editDTO": trial_edit,
+            },
+            timeout=60,
+        )
+        job_id = _validate_id(job.get("id"), "job id")
+        final = job
+        deadline = time.time() + max(10, int(timeout))
+        while time.time() < deadline:
+            state = str(final.get("state") or "")
+            if state in {"succeeded", "failed", "cancelled", "completed"}:
+                break
+            time.sleep(1.5)
+            final = self._http_get("/measurement-jobs/" + job_id)
+            if not isinstance(final, dict):
+                raise DeviceAccessError("trial job response is not an object")
+        else:
+            raise DeviceAccessError(
+                f"trial job {job_id} timed out; project {trial_project_id}"
+            )
+
+        state = str(final.get("state") or "")
+        if state not in {"succeeded", "completed"}:
+            error = final.get("error") or final.get("status") or ""
+            raise DeviceAccessError(
+                f"trial job {job_id} ended {state}: {str(error)[:1000]}"
+            )
+        targets = []
+        for target in final.get("targets") or []:
+            if not isinstance(target, dict):
+                continue
+            targets.append(
+                {
+                    key: target.get(key)
+                    for key in (
+                        "id",
+                        "valid",
+                        "reason",
+                        "evaluation",
+                        "score",
+                        "center",
+                        "angleDegrees",
+                        "scale",
+                    )
+                    if key in target
+                }
+            )
+        return {
+            "model_id": model,
+            "run_id": run,
+            "role": role,
+            "image": {
+                "run_image_index": selected_run_image_index,
+                "imageIndex": image.get("imageIndex"),
+                "captureID": capture_id,
+                "purpose": image.get("purpose"),
+                "itemID": image.get("itemID"),
+                "cameraID": camera_id,
+            },
+            "job_kind": kind,
+            "job_state": state,
+            "trial_project_id": trial_project_id,
+            "job_id": job_id,
+            "changes": applied,
+            "targets": targets[:16],
+            "template_search_diagnostics": final.get("templateSearchDiagnostics"),
+            "diagnostics": final.get("diagnostics"),
+            "performance_summary": final.get("performanceSummary"),
+            "error": final.get("error"),
+        }
 
     def docker_ps(self) -> str:
         return self._ssh(

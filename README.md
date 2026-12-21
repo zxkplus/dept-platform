@@ -99,4 +99,26 @@ python3 tools/dept_lint.py --kb-dir ~/workspace/dept-kb --json
 
 部门版流程（收料 → 分诊 → `drafts/` 起草 → Owner/editor 审核 → `wiki/` +
 index/log → lint）见部门库 `AGENTS.md`，该库的 `drafts/` 不进索引、不被 bot
-检索。本轮仍不自动写入任何知识库。
+检索。Super-agent 的问答入口仍只读，不写入任何知识库。
+
+### 团队知识库每日整理
+
+`tools/dept_kb_daily.sh` 是一条独立的每日整理任务（cron 建议 21:30），调用
+`dsh --profile headless` 对 `dept-kb` 做只读巡检，并只允许写：
+
+- `wiki/治理日志.md`：追加当天的整理记录；
+- `wiki/index.md` / `spaces/*/wiki/index.md`：必要时补齐已发布文章缺失的索引条目。
+
+它不修改 `raw/`、已发布文章正文、`drafts/` 或 `people/`，不发布草稿，也不读
+Mattermost 聊天或自动收料。外层脚本会核对变更路径；发现清单之外的文件就拒绝
+提交。通过后才提交并只推内网 GitLab。试用时可设置
+`DEPT_KB_DAILY_NO_PUSH=1`（仍提交本地）或 `DEPT_KB_DAILY_OFFLINE=1`（不拉取、
+不推送）。
+
+手动执行：
+
+```bash
+~/.local/bin/dept-kb-daily.sh
+```
+
+每日整理任务不是问答入口；Super-agent 回答问题仍然只读。

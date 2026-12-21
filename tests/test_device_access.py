@@ -142,7 +142,97 @@ class DeviceAccessModelTests(unittest.TestCase):
             for item in superagent_bot._device_tool_schemas(allow)
         }
         self.assertNotIn("deploy1_update_model", names(False))
+        self.assertNotIn("deploy1_trial_model", names(False))
         self.assertIn("deploy1_update_model", names(True))
+        self.assertIn("deploy1_trial_model", names(True))
+
+    def test_trial_model_copies_project_and_applies_model_path_change(self):
+        model = {
+            "id": "model-1",
+            "revision": 81,
+            "name": "测试配方",
+            "localization": {
+                "algorithm": {
+                    "projectID": "project-1",
+                    "edit": {
+                        "schemaVersion": 1,
+                        "localization": {"search": {"scoreThreshold": 0.7}},
+                    },
+                }
+            },
+            "items": [],
+        }
+        run = {
+            "id": "run-1",
+            "modelID": "model-1",
+            "images": [
+                {
+                    "captureID": "cap-1",
+                    "acquisitionRunID": "acq-1",
+                    "cameraID": "cam-1",
+                    "purpose": "定位图",
+                    "imageIndex": 0,
+                }
+            ],
+        }
+        source_project = {"id": "project-1", "revision": 4}
+        copied = {
+            "id": "trial-1",
+            "revision": 1,
+            "edit": {
+                "schemaVersion": 1,
+                "localization": {"search": {"scoreThreshold": 0.7}},
+            },
+        }
+        captured_posts = []
+
+        def fake_get(path):
+            if path == "/machine-mvp/models/model-1":
+                return copy.deepcopy(model)
+            if path == "/machine-mvp/runs/run-1":
+                return copy.deepcopy(run)
+            if path == "/measurement-projects/project-1":
+                return copy.deepcopy(source_project)
+            raise AssertionError(path)
+
+        def fake_post(path, body, timeout=30):
+            captured_posts.append((path, copy.deepcopy(body)))
+            if path.endswith("/copy"):
+                return copy.deepcopy(copied)
+            if path == "/measurement-assets/from-capture":
+                return {"id": "asset-1"}
+            if path.endswith("/jobs"):
+                return {
+                    "id": "job-1",
+                    "state": "succeeded",
+                    "targets": [{"id": "0", "valid": True, "score": 0.9}],
+                    "templateSearchDiagnostics": {"search_plan": {}},
+                }
+            raise AssertionError(path)
+
+        with patch.object(self.device, "_http_get", side_effect=fake_get), patch.object(
+            self.device, "_http_post", side_effect=fake_post
+        ):
+            result = self.device.trial_model(
+                "model-1",
+                "run-1",
+                "localization",
+                changes=[
+                    {
+                        "path": "/localization/algorithm/edit/localization/search/scoreThreshold",
+                        "value": 0.99,
+                    }
+                ],
+            )
+
+        self.assertEqual(result["job_id"], "job-1")
+        self.assertEqual(result["job_state"], "succeeded")
+        self.assertEqual(result["targets"][0]["valid"], True)
+        job_body = next(body for path, body in captured_posts if path.endswith("/jobs"))
+        self.assertEqual(
+            job_body["editDTO"]["localization"]["search"]["scoreThreshold"], 0.99
+        )
+        self.assertEqual(job_body["editDTO"]["detectionAssetID"], "asset-1")
 
 
 if __name__ == "__main__":

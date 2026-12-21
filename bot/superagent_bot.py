@@ -57,7 +57,7 @@ LOG = logging.getLogger("dept-super-agent")
 STREAM_UPDATE_INTERVAL_SECONDS = 0.6
 TYPING_REFRESH_INTERVAL_SECONDS = 2.0
 PROGRESS_SEARCHING_TEXT = "⏳ super-agent 正在输入… 正在检索部门知识库 dept-kb…"
-MAX_CODE_TOOL_ROUNDS = 6
+MAX_CODE_TOOL_ROUNDS = 8
 MAX_CHAT_ATTACHMENTS = 4
 MAX_CHAT_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
@@ -353,6 +353,14 @@ def _tool_activity_text(name: str, raw_args: str) -> str:
             + str(args.get("expected_revision", "?"))
             + ")"
         )
+    if name == "deploy1_trial_model":
+        return (
+            "deploy1_trial_model("
+            + str(args.get("model_id", "?"))
+            + ", "
+            + str(args.get("role", "?"))
+            + ")"
+        )
     if name == "deploy1_get_model":
         return "deploy1_get_model(" + str(args.get("model_id", "?")) + ")"
     if name.startswith("deploy1_"):
@@ -599,6 +607,57 @@ def _device_tool_schemas(allow_write: bool = False) -> list[dict]:
                 },
             }
         )
+        schemas.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "deploy1_trial_model",
+                    "description": (
+                        "试算工作台：用当前模型/配方的算法工程 + 某个历史运行归档图，"
+                        "在独立试算工程里跑离线试算，不修改模型。"
+                        "changes 使用与 deploy1_update_model 相同的模型 JSON Pointer 路径；"
+                        "role=measurement/search 需要 item_id；"
+                        "默认 image_index 对 localization 取定位图、measurement 取该测量项图、"
+                        "search 取选中搜索帧；direction 需要显式 image_index。"
+                        "返回试算 job、targets、template_search_diagnostics 等。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "model_id": {"type": "string"},
+                            "run_id": {"type": "string"},
+                            "role": {
+                                "type": "string",
+                                "enum": [
+                                    "localization",
+                                    "direction",
+                                    "measurement",
+                                    "search",
+                                ],
+                            },
+                            "image_index": {"type": "integer", "minimum": 0},
+                            "item_id": {"type": "string"},
+                            "changes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "path": {"type": "string"},
+                                        "value": {},
+                                    },
+                                    "required": ["path", "value"],
+                                },
+                            },
+                            "job_kind": {
+                                "type": "string",
+                                "enum": ["localization_preview", "run"],
+                            },
+                        },
+                        "required": ["model_id", "run_id", "role"],
+                    },
+                },
+            }
+        )
     return schemas
 
 
@@ -732,6 +791,29 @@ def execute_device_tool(
                         args.get("expected_revision"),
                         args.get("changes"),
                         bool(args.get("dry_run", False)),
+                    ),
+                }
+        elif name == "deploy1_trial_model":
+            if not allow_write:
+                payload = {
+                    "ok": False,
+                    "tool": name,
+                    "error": "model trials require an authorized user",
+                }
+            else:
+                payload = {
+                    "ok": True,
+                    "tool": name,
+                    "device": "deploy_1",
+                    "fetched_at": device_access.fetched_at(),
+                    **device_access.trial_model(
+                        args.get("model_id", ""),
+                        args.get("run_id", ""),
+                        args.get("role", ""),
+                        image_index=args.get("image_index"),
+                        item_id=args.get("item_id", ""),
+                        changes=args.get("changes") or [],
+                        job_kind=args.get("job_kind", ""),
                     ),
                 }
         else:
@@ -927,6 +1009,15 @@ def llm_answer(
                 "\n\n当前请求者已获授权修改 deploy_1 的机台模型/配方。"
                 "修改配方时：先用 deploy1_get_model 读取当前 revision 和参数路径，"
                 "必要时用 deploy1_read_model 读取具体配置；"
+                "调整参数前尽量先用 deploy1_trial_model 做离线试算：它用当前模型算法工程"
+                "和指定历史运行的归档图，在独立试算工程里运行，不改模型。"
+                "先对同一 run/role/image 跑 changes=[] 作为 baseline，再跑候选 changes，"
+                "对比 targets 的 valid/score/center 和 template_search_diagnostics 的 "
+                "region_clipped/search_plan；确认改善后再用 deploy1_update_model 保存。"
+                "trial 的 changes 路径与 update_model 完全一致；"
+                "role=measurement/search 要传 item_id，direction 要传 image_index，"
+                "localization 默认取本次运行的定位图。"
+                "试算会创建独立试算工程（不会自动删除）；回报时带上试算 job_id 和 baseline/候选结果。"
                 "然后用 deploy1_update_model 传入 expected_revision 和 changes 保存。"
                 "只能修改 /name、/bottleHeight、/gripperPickupOffset、/positions、"
                 "/cameraScales、/cameraExposures、/localization/...、/direction/...、"

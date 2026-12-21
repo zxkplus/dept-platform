@@ -41,7 +41,7 @@ measurement machine through these read-only tools:
 - `deploy1_list_models`: measurement-model summaries (id, name, revision, readiness)
 - `deploy1_list_runs`: historical runs for a model, newest first
 - `deploy1_get_run`: one historical run summary, optionally with the last
-  `tail_logs` entries
+  `tail_logs` entries, plus archived image metadata
 - `deploy1_get_model`: model/recipe summary with the current revision, items,
   and search-parameter JSON Pointer paths
 - `deploy1_read_model`: read one model subtree by JSON Pointer
@@ -53,6 +53,14 @@ up the old model, and saves the whole model. This is the same model/recipe
 editing path previously used for the 五粮液1618 template-parameter update.
 Protected fields (`id`, `revision`, `images`, `teaching`, `scaleSample`) are
 rejected; `dry_run=true` returns the diff without saving.
+
+The same authorized users get `deploy1_trial_model`, the offline trial
+workbench. It copies the current model's algorithm project, imports one
+archived image from a historical run, applies candidate model-path changes to
+the copy, submits a `localization_preview` or `run` job, and returns the
+targets and template-search diagnostics. It never changes the model; a good
+trial is followed by an explicit `deploy1_update_model`. Trial projects are
+created as independent workbench projects and are not auto-deleted.
 
 The bot uses the existing Indust_1 SSH identity (`DEPLOY1_SSH_KEY`, default
 `ssh` identity search). It only runs fixed read-only commands; it cannot
