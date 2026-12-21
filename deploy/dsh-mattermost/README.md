@@ -17,8 +17,8 @@ verification checklist are in:
 | `systemd/dsh-mattermost-healthcheck.{service,timer}` | Optional periodic health-check units |
 | `logrotate/dsh-mattermost-audit` | Audit JSONL rotation (90 days, copytruncate) |
 | `logrotate/dsh-mattermost-filelog` | Optional file-log rotation if not using journald |
-| `audit/audit-exporter.mjs` | Standalone Cordis logger exporter template for persistent deploy_1 write audit JSONL (L6) |
-| `scripts/prepare-profile.sh` | Create the persistent DSH_HOME/profile, link runtime, validate `--dump-config`; no secrets/bot/service |
+| `audit/audit-exporter.mjs` | Standalone Cordis logger exporter template for persistent deploy_1 write audit JSONL (L6); existing dir/file tightened to 700/600 on apply/first write |
+| `scripts/prepare-profile.sh` | Create the persistent DSH_HOME/profile, link runtime, validate `--dump-config`; no secrets/bot/service. Custom `--home` derives config/workspace/logs inside that home; `--config-dir` overrides config; temp stderr uses `mktemp` + trap |
 | `scripts/env-check.sh` | Validate env file perms/required names/paths/runtime without printing secrets |
 | `scripts/healthcheck.sh` | Check systemd unit + local DSH web listener (200/401 alive) |
 | `scripts/backup.sh` | Tar DSH_HOME state (excluding reproducible node_modules) to a 600 archive + sha256 |

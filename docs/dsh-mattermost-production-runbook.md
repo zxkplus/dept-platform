@@ -48,6 +48,7 @@ tools/dsh --version                 # 必须输出 0.3.0-rc.4（tools/dsh 会先
 
 - `tools/dsh` 使用固定 Node v24.22.3 + `@deepseek-ai/dsh@0.3.0-rc.4`；PATH 中的 `dsh`（0.1.5-rc.1）和桌面包装器 `dsh030` **不得**用于生产。
 - 运行时目录/依赖锁定在 `tools/runtime.lock.json`；升级 DSH 必须更新 lock、重新 `setup --force` 并回归 shadow，禁止手改 `~/.local/share/dsh-runtime`。
+- 直接运行 `tools/check-dsh-runtime.mjs` 必须使用 pinned Node 24.22.3（`~/.local/share/dsh-runtime/node-v24.22.3-linux-x64/bin/node tools/check-dsh-runtime.mjs`）；系统 Node 22 会因版本校验 exit 1（设计如此，A4）。正常路径下由 `tools/dsh` / `tools/setup-dsh-runtime.sh` 自动以 pinned Node 调用。
 - `npm ci` 的 4 个 install script（`dsh-subprocess-local` postinstall、`koffi`、`node-pty`、`protobufjs`）在当前 PoC 不启用 shell/pty，未执行；若生产启用相关能力，必须先单独审查并批准。
 
 ### 2.2 创建持久 DSH_HOME / profile（不启动服务）
@@ -59,6 +60,7 @@ deploy/dsh-mattermost/scripts/prepare-profile.sh
 ```
 
 该脚本只做：创建 700 目录（home/workspace/outbox/logs/tmp/backups、`~/.config/dsh-mattermost`）、校验运行时版本、初始化 profile（`--from-default-profile web`）、按顺序添加 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.4` 与 `link:<repo>/dsh-mattermost`、`--dump-config` 校验关键行；**不创建 bot、不写密钥、不安装/启动 systemd**。首次运行后需手工把 `deploy/dsh-mattermost/profile/cordis.patch.yml` 合并到 `profiles/mattermost-prod/cordis.patch.yml`（见 §9 审计 sink）。
+自定义 `--home`（如 shadow home）时，workspace/outbox/logs/tmp/backups/config **全部派生在该 home 内**（config 默认 `<custom-home>/config`，可用 `--config-dir` 覆盖），不会再创建或 chmod 生产 `~/.config/dsh-mattermost`；临时 stderr 使用 `mktemp` 并在退出时清理。
 
 Profile 模板见 `deploy/dsh-mattermost/profile/`：
 
@@ -193,13 +195,13 @@ systemctl --user daemon-reload
 ### 6.2 Shadow（A）准备与并行验证
 
 1. Mattermost 侧：管理员创建 bot 账号 `super-agent-shadow`（独立 token），创建私有频道 `dsh-shadow` 并加入该 bot；**不要**把 shadow bot 加入生产频道（读取生产频道消息会扩大隐私面）。
-2. shadow 环境：`DSH_HOME=/home/industai/.local/share/dsh-mattermost/shadow-home`（独立目录/存储）；`runtime.env` 复制自模板，但：
+2. shadow 环境：`DSH_HOME=/home/industai/.local/share/dsh-mattermost/shadow-home`（独立目录/存储）。`prepare-profile.sh --home .../shadow-home` 会把 `workspace/`、`logs/`、`tmp/`、`backups/`、`config/` 派生在 shadow home 内（也可用 `--config-dir` 显式指定 config）；`runtime.env` 复制自模板放到 `<shadow-home>/config/runtime.env`（不要写到生产 `~/.config/dsh-mattermost`），但：
    - `SUPERAGENT_WRITE_USERS=`
-   - `DSH_MATTERMOST_CWD`/`OUTBOX` 指向 shadow workspace
+   - `DSH_MATTERMOST_CWD`/`OUTBOX` 指向 `<shadow-home>/workspace` 及其 `outbox`
    - `DEPT_KB_DIR`/`DEPT_CODE_DIR` 只读，可复用；`DEPLOY1_*` 只读可用（不要启用写）
-   - `DSH_MATTERMOST_AUDIT_LOG` 指向 shadow audit 文件
+   - `DSH_MATTERMOST_AUDIT_LOG` 指向 `<shadow-home>/logs/audit.jsonl`
    - 模型 key 可使用单独受限 key（或同 key，按预算）
-3. 以 `prepare-profile.sh --home .../shadow-home` 建 shadow `mattermost-prod` profile，启动**非生产** shadow 服务（可手动前台 `tools/dsh ...` 或临时 user unit，端口不同如 3091）；用 shadow bot 记录 `access.chats=[dsh-shadow]`。
+3. 以 `prepare-profile.sh --home .../shadow-home` 建 shadow `mattermost-prod` profile（config 默认 `<shadow-home>/config`），启动**非生产** shadow 服务（可手动前台 `tools/dsh ...` 或临时 user unit，端口不同如 3091）；用 shadow bot 记录 `access.chats=[dsh-shadow]`。
    - shadow bot 记录必须使用 shadow token，`appId` 为 shadow bot user id；不创建生产 bot 记录。
 4. 并行验证用例（建议 20–30 条，记录到下表/团队文档）：
 
@@ -366,7 +368,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 
 **模板方案（t19 提供，未安装到生产）**：
 
-- `deploy/dsh-mattermost/audit/audit-exporter.mjs`：standalone Cordis logger exporter（通过绝对路径挂载，已用 `http` 启动验证插件可加载）；只匹配以 `[business-tools] deploy_1 write ` 开头的日志，追加 JSONL 到 `DSH_MATTERMOST_AUDIT_LOG`（默认 `~/.local/share/dsh-mattermost/logs/audit.jsonl`，文件创建 600，目录 700）；单行 `{ts,type,logger,line}`；写失败只报 stderr，不影响工具执行。
+- `deploy/dsh-mattermost/audit/audit-exporter.mjs`：standalone Cordis logger exporter（通过绝对路径挂载，已用 `http` 启动验证插件可加载）；只匹配以 `[business-tools] deploy_1 write ` 开头的日志，追加 JSONL 到 `DSH_MATTERMOST_AUDIT_LOG`（默认 `~/.local/share/dsh-mattermost/logs/audit.jsonl`）；单行 `{ts,type,logger,line}`；写失败只报 stderr，不影响工具执行。**权限兜底（A3）**：apply 与每次写入前都会把已存在的日志目录收紧到 0700、已有 audit.jsonl 收紧到 0600（失败仅告警）；新建路径也以 0700/0600 创建；audit.jsonl 为符号链接时拒绝写入并告警。
 - 挂载：`deploy/dsh-mattermost/profile/cordis.patch.yml` 已包含 `audit-exporter` 行；复制/合并到生产 profile patch。路径是仓库绝对路径，移动 checkout 时需同步修改。
 - 轮转：`deploy/dsh-mattermost/logrotate/dsh-mattermost-audit`（每日、保留 90 天、`copytruncate`、`su industai industai`）——批准后安装；不要自动安装。
 - 验证（切流前/后）：用非授权用户触发一次 `deploy1_update_model`（或授权用户 dry_run）应产生一行 JSONL；`tail -n ... audit.jsonl` 检查含 `user=<Mattermost id>`、`tool=deploy1_...`、`outcome=...`，无 token/change 值；`stat -c '%a'` 为 600。也可先用 `logger` 单元测试或 shadow 环境验证 exporter 文件。
@@ -452,3 +454,4 @@ deploy/dsh-mattermost/scripts/restore.sh \
 - 基线回归：pinned Node 24.22.3 下 `dsh-mattermost` Node 单测 77/77；Python bridge 13/13。
 - 生产 `dept-superagent.service`、`~/.dsh`/desktop profile、生产 bot 与生产频道未改动；临时测试目录仅位于 `/tmp`；未创建 shadow/production bot，未安装 systemd/logrotate/审计 exporter 到生产配置。
 - **F5 修复复核（t22）**：在隔离临时 home 复现——仅解压备份（不含 `node_modules`）后 `--dump-config` 为 **exit 0 但 stderr 警告跳过 `@local/dsh-mattermost`、1468 行且缺 Mattermost 行**；执行 `tools/dsh plugin --profile mattermost-prod install` 后为 **exit 0、stderr 空、1564 行、关键行齐全**。`restore.sh`（普通与 `--offline`，目标为空目录）和 `prepare-profile.sh`（目标已有 profile 但无 `node_modules`）都会重建依赖并严格校验；恢复后的 home 在 `127.0.0.1:3198` 启动成功且 `healthcheck.sh` ok。§8.2、§11.5、§6.5 已补齐“install + stderr 为空 + 关键行”要求。
+- **A1–A4 低优先级项（t23）**：`prepare-profile.sh` 的 stderr 改为 `mktemp` + `trap` 清理（不再使用固定 `/tmp/dsh-prepare-profile.err`）；自定义 `--home`（shadow）时 config/workspace/outbox/logs/tmp/backups 全部派生在 home 内，新增 `--config-dir` 覆盖，`--home /tmp/t23-shadow/home` 实测 exit 0、stderr 0、config 位于临时 home，生产 `~/.config/dsh-mattermost` 未被创建/改动；`audit-exporter.mjs` 对预置 755 目录/644 文件在 apply 与首次写入时收紧为 700/600（失败仅告警），audit.jsonl 为符号链接时拒绝写入；`check-dsh-runtime.mjs` 用法注释明确必须用 pinned Node 24.22.3（系统 Node 22 运行会提示 pinned 路径并 exit 1，pinned Node 运行 exit 0）。`bash -n` 全部 deploy 脚本通过；`node --test` 77/77；Python bridge 13/13；未触碰生产配置/服务。

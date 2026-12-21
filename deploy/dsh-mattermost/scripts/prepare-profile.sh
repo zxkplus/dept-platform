@@ -8,7 +8,14 @@
 # Usage:
 #   deploy/dsh-mattermost/scripts/prepare-profile.sh
 #   deploy/dsh-mattermost/scripts/prepare-profile.sh --home /tmp/dsh-mm-shadow/home
+#   deploy/dsh-mattermost/scripts/prepare-profile.sh --home ... --config-dir .../shadow-config
 #   ... --profile mattermost-prod --repo /home/industai/workspace/dept-platform
+#
+# Layout: without --home (or with the default production home) the runtime dirs stay
+# under .../.local/share/dsh-mattermost/ and the config dir is ~/.config/dsh-mattermost.
+# For any custom --home (e.g. a shadow home), workspace/outbox/logs/tmp/backups/config
+# are derived INSIDE that home so shadow setup never creates or chmods the production
+# config/runtime directories; --config-dir overrides only the config directory.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,13 +23,15 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../../.." && pwd)"
 PROFILE="mattermost-prod"
 HOME_DIR="${HOME:-/home/industai}/.local/share/dsh-mattermost/home"
 IM_BUNDLE_VERSION="0.3.0-rc.4"
+CONFIG_DIR=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --home) HOME_DIR="${2:?--home requires a directory}"; shift 2 ;;
+    --config-dir) CONFIG_DIR="${2:?--config-dir requires a directory}"; shift 2 ;;
     --profile) PROFILE="${2:?--profile requires a name}"; shift 2 ;;
     --repo) REPO_ROOT="$(cd -- "${2:?--repo requires a directory}" && pwd)"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "prepare-profile: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -36,12 +45,20 @@ case "$HOME_REAL" in
 esac
 
 RUNTIME_ROOT="${DSH_RUNTIME_ROOT:-$HOME/.local/share/dsh-runtime}"
-WORKSPACE_DIR="$(dirname -- "$HOME_REAL")/workspace"
+PRODUCTION_BASE_HOME="$(realpath -m -- "${HOME:-/home/industai}/.local/share/dsh-mattermost/home")"
+if [ "$HOME_REAL" != "$PRODUCTION_BASE_HOME" ]; then
+  # Custom/shadow home: keep all runtime dirs (including config) inside the custom home.
+  BASE_DIR="$HOME_REAL"
+  [ -n "$CONFIG_DIR" ] || CONFIG_DIR="$HOME_REAL/config"
+else
+  BASE_DIR="$(dirname -- "$HOME_REAL")"
+  [ -n "$CONFIG_DIR" ] || CONFIG_DIR="${HOME:-/home/industai}/.config/dsh-mattermost"
+fi
+WORKSPACE_DIR="$BASE_DIR/workspace"
 OUTBOX_DIR="$WORKSPACE_DIR/outbox"
-LOGS_DIR="$(dirname -- "$HOME_REAL")/logs"
-TMP_DIR="$(dirname -- "$HOME_REAL")/tmp"
-BACKUP_DIR="$(dirname -- "$HOME_REAL")/backups"
-CONFIG_DIR="$HOME/.config/dsh-mattermost"
+LOGS_DIR="$BASE_DIR/logs"
+TMP_DIR="$BASE_DIR/tmp"
+BACKUP_DIR="$BASE_DIR/backups"
 
 if [ ! -x "$REPO_ROOT/tools/dsh" ]; then
   echo "prepare-profile: tools/dsh not found under $REPO_ROOT" >&2
@@ -115,16 +132,19 @@ if ! grep -q 'audit-exporter' "$PROFILE_DIR/cordis.patch.yml" 2>/dev/null; then
   echo "prepare-profile: audit sink row not present; template written to $PROFILE_DIR/cordis.patch.yml.prod-template"
 fi
 
-# Validate the composed profile (read-only) and require the PoC rows.
+# Validate the composed profile (read-only) and require the PoC rows.  Use a private
+# mktemp file (never a predictable /tmp path) and clean it up on exit.
+err="$(mktemp)"
+trap 'rm -f -- "$err"' EXIT
 dump="$(DSH_HOME="$HOME_REAL" DSH_RUNTIME_ROOT="$RUNTIME_ROOT" \
-  "$REPO_ROOT/tools/dsh" --profile "$PROFILE" --dump-config 2>/tmp/dsh-prepare-profile.err)" || {
+  "$REPO_ROOT/tools/dsh" --profile "$PROFILE" --dump-config 2>"$err")" || {
   echo "prepare-profile: --dump-config failed:" >&2
-  cat /tmp/dsh-prepare-profile.err >&2
+  cat "$err" >&2
   exit 1
 }
-if [ -s /tmp/dsh-prepare-profile.err ]; then
+if [ -s "$err" ]; then
   echo "prepare-profile: --dump-config wrote warnings to stderr; refusing to continue:" >&2
-  cat /tmp/dsh-prepare-profile.err >&2
+  cat "$err" >&2
   exit 1
 fi
 for id in im-connector-mattermost mattermost-router preset-mattermost mc-business-tools; do
@@ -135,7 +155,7 @@ for id in im-connector-mattermost mattermost-router preset-mattermost mc-busines
 done
 
 echo
-echo "prepare-profile: DSH_HOME=$HOME_REAL (dirs: workspace=$WORKSPACE_DIR, outbox=$OUTBOX_DIR, logs=$LOGS_DIR, backups=$BACKUP_DIR, tmp=$TMP_DIR)"
+echo "prepare-profile: DSH_HOME=$HOME_REAL (dirs: workspace=$WORKSPACE_DIR, outbox=$OUTBOX_DIR, logs=$LOGS_DIR, backups=$BACKUP_DIR, tmp=$TMP_DIR, config=$CONFIG_DIR)"
 echo "prepare-profile: profile=$PROFILE verified (--dump-config ok); no service was installed or started."
 echo "Next (manually, after review):"
 echo "  1) install runtime.env to $CONFIG_DIR/runtime.env (mode 600) from deploy/dsh-mattermost/runtime.env.example"

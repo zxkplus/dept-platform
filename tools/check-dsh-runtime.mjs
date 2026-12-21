@@ -11,10 +11,16 @@
  * Used by tools/setup-dsh-runtime.sh (after install / for idempotence) and tools/dsh (before every
  * launch).  Exit 0 on a consistent runtime, 1 with a diagnostic list otherwise.
  *
+ * IMPORTANT (A4): this checker must run with the PINNED runtime Node v24.22.3.  Running it with
+ * the system Node (e.g. v22) fails the Node version check by design.  `tools/dsh` and
+ * `tools/setup-dsh-runtime.sh` invoke it with the pinned Node automatically.
+ *
  * Usage:
- *   node tools/check-dsh-runtime.mjs
- *   node tools/check-dsh-runtime.mjs --root /opt/dsh-runtime --quiet
- *   node tools/check-dsh-runtime.mjs --lock tools/runtime.lock.json
+ *   "$HOME/.local/share/dsh-runtime/node-v24.22.3-linux-x64/bin/node" tools/check-dsh-runtime.mjs
+ *   tools/dsh --version            # runs the same check with the pinned Node before the CLI
+ *   "$HOME/.local/share/dsh-runtime/node-v24.22.3-linux-x64/bin/node" tools/check-dsh-runtime.mjs --root /opt/dsh-runtime --quiet
+ *   "$HOME/.local/share/dsh-runtime/node-v24.22.3-linux-x64/bin/node" tools/check-dsh-runtime.mjs --lock tools/runtime.lock.json
+ *   node tools/check-dsh-runtime.mjs   # only when PATH `node` is exactly v24.22.3
  */
 
 import crypto from 'node:crypto'
@@ -134,6 +140,10 @@ if (dshVersion !== imBundleVersion) {
 if (problems.length > 0) {
   console.error(`runtime check: ${runtimeRoot} does not match ${lockPath}`)
   for (const problem of problems) console.error(`  - ${problem}`)
+  if (process.version.replace(/^v/, '') !== nodeVersion) {
+    const pinnedNode = path.join(runtimeRoot, `node-v${nodeVersion}-linux-${process.arch === 'arm64' ? 'arm64' : 'x64'}`, 'bin', 'node')
+    console.error(`runtime check: run this checker with the pinned runtime Node v${nodeVersion}: ${pinnedNode}`)
+  }
   console.error('runtime check: reinstall with tools/setup-dsh-runtime.sh --force (versions are pinned by the lock)')
   process.exit(1)
 }
