@@ -8,6 +8,8 @@ The extracted text is later sent to the LLM as untrusted reference material.
 
 from __future__ import annotations
 
+import base64
+import io
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +56,7 @@ class ChatAttachment:
     create_at: int
     text: str
     note: str = ""
+    image_data_url: str = ""
 
 
 def _limit(text: str) -> str:
@@ -156,7 +159,7 @@ def extract_text(path: Path, name: str, extension: str = "") -> tuple[str, str]:
         elif ext in TEXT_EXTENSIONS:
             text = _extract_plain(path)
         elif ext in {"png", "jpg", "jpeg", "webp", "gif", "bmp"}:
-            return "", "图片附件：当前尚未启用 OCR/视觉识别"
+            return "", "图片附件：由视觉路径随消息提供"
         else:
             return "", f"暂不支持解析 .{ext or '未知'} 文件"
     except Exception as exc:  # noqa: BLE001 - attachment errors are non-fatal
@@ -164,3 +167,21 @@ def extract_text(path: Path, name: str, extension: str = "") -> tuple[str, str]:
     if not text.strip():
         return "", "未提取到文字内容"
     return text, ""
+
+
+def prepare_image_data_url(data: bytes, extension: str = "") -> str:
+    """Downscale an image attachment and return a data URL for the vision model."""
+    from PIL import Image
+
+    image = Image.open(io.BytesIO(data))
+    if getattr(image, "is_animated", False):
+        image.seek(0)
+    if image.mode not in {"RGB", "L"}:
+        image = image.convert("RGB")
+    max_side = 1600
+    if max(image.size) > max_side:
+        image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=90, optimize=True)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return "data:image/jpeg;base64," + encoded

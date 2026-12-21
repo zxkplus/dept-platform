@@ -87,6 +87,49 @@ class StreamingTests(unittest.TestCase):
         self.assertTrue(posted["json"]["stream"])
         self.assertNotIn("这是不应展示的原始思考", "".join(progress))
 
+    def test_image_attachment_is_sent_as_vision_content(self):
+        posted = {}
+
+        def fake_post(url, **kwargs):
+            posted.update(kwargs)
+            return FakeStreamResponse([content_event("图片里是模板窗口报错")])
+
+        attachment = superagent_bot.ChatAttachment(
+            file_id="f-1",
+            name="image.png",
+            extension="png",
+            mime_type="image/png",
+            size=100,
+            uploader_id="u-1",
+            uploader="tester",
+            post_id="p-1",
+            channel_id="c-1",
+            create_at=0,
+            text="",
+            image_data_url="data:image/jpeg;base64,AAAA",
+        )
+        env = {
+            "LLM_BASE_URL": "http://example.invalid/v1",
+            "LLM_MODEL": "test-model",
+            "LLM_API_KEY": "test-only",
+        }
+        with patch.dict(os.environ, env), patch.object(
+            superagent_bot.requests, "post", side_effect=fake_post, create=True
+        ):
+            answer = superagent_bot.llm_answer(
+                "这个错误是什么原因？",
+                [],
+                on_text=lambda _: None,
+                attachments=[attachment],
+            )
+
+        self.assertEqual(answer, "图片里是模板窗口报错")
+        content = posted["json"]["messages"][1]["content"]
+        self.assertIsInstance(content, list)
+        self.assertTrue(
+            any(block.get("type") == "image_url" for block in content)
+        )
+
     def test_answer_question_calls_retrieval_and_text_callbacks(self):
         import tempfile
 

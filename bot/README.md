@@ -22,9 +22,10 @@ of. Extracted text is added as numbered attachment sources labelled `[A1]`,
 `[A2]`, etc., and the final answer gets a `聊天附件` source section.
 
 Supported text extraction: PPTX, PDF, DOCX, XLSX, and plain text formats.
-Image attachments currently expose metadata only; OCR/vision is not enabled.
-Attachment parsing is bounded per file and per process, and parse failures do
-not block dept-kb answers.
+Image attachments are downscaled and passed to the model as image content
+(vision), so screenshots and photos can be read directly. Attachment parsing
+is bounded per file and per process, and parse failures do not block dept-kb
+answers.
 
 ### Read-only deploy_1 access
 
