@@ -181,7 +181,7 @@ class CodeToolLoopTests(unittest.TestCase):
         )
         seen = {}
 
-        def fake_llm(query, hits, identity_context=None, on_text=None, code_access=None, on_activity=None, attachments=None, device_access=None):
+        def fake_llm(query, hits, identity_context=None, on_text=None, code_access=None, on_activity=None, attachments=None, device_access=None, allow_device_write=None):
             seen["code_access"] = code_access
             seen["hits"] = hits
             return "代码回答"

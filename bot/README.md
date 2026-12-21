@@ -27,7 +27,7 @@ Image attachments are downscaled and passed to the model as image content
 is bounded per file and per process, and parse failures do not block dept-kb
 answers.
 
-### Read-only deploy_1 access
+### deploy_1 device access and model writes
 
 When `DEPLOY1_HOST` is configured, the bot can inspect the deploy_1
 measurement machine through these read-only tools:
@@ -42,6 +42,17 @@ measurement machine through these read-only tools:
 - `deploy1_list_runs`: historical runs for a model, newest first
 - `deploy1_get_run`: one historical run summary, optionally with the last
   `tail_logs` entries
+- `deploy1_get_model`: model/recipe summary with the current revision, items,
+  and search-parameter JSON Pointer paths
+- `deploy1_read_model`: read one model subtree by JSON Pointer
+
+Authorized Mattermost users (`SUPERAGENT_WRITE_USERS`) also get
+`deploy1_update_model`. It applies a small set of JSON Pointer changes to the
+machine model (`/machine-mvp/models/{id}`), verifies `expected_revision`, backs
+up the old model, and saves the whole model. This is the same model/recipe
+editing path previously used for the 五粮液1618 template-parameter update.
+Protected fields (`id`, `revision`, `images`, `teaching`, `scaleSample`) are
+rejected; `dry_run=true` returns the diff without saving.
 
 The bot uses the existing Indust_1 SSH identity (`DEPLOY1_SSH_KEY`, default
 `ssh` identity search). It only runs fixed read-only commands; it cannot
@@ -50,6 +61,10 @@ commands. Containers eligible for log reads are explicitly allowlisted. The
 live status/history calls use the measurement HTTP API and bypass local HTTP
 proxy settings. Historical run payloads are summarized before being returned
 to the model so a multi-megabyte run document is not sent in full.
+Model updates use the same HTTP API and are limited to model/recipe fields;
+they do not restart or modify containers, write arbitrary files, or expose an
+arbitrary shell. Before each save the full old model JSON is written to
+`DEPLOY1_BACKUP_DIR` (default `~/.local/share/superagent/model-backups`).
 
 Environment:
 
@@ -57,6 +72,9 @@ Environment:
 - `DEPLOY1_USER` (default `industai`)
 - `DEPLOY1_HTTP_BASE` (default `http://<DEPLOY1_HOST>:6510/api/measurement/v1`)
 - `DEPLOY1_SSH_KEY` (optional; default `ssh` identity search)
+- `DEPLOY1_BACKUP_DIR` (optional; model backup directory)
+- `SUPERAGENT_WRITE_USERS` (comma-separated Mattermost user IDs allowed to
+  update models; empty disables model writes)
 
 ### Visible progress and streaming
 

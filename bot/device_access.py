@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Read-only access to the deploy_1 measurement device.
+"""Access to the deploy_1 measurement device.
 
 The bot talks to deploy_1 over the existing SSH channel for docker/disk
 inspection and over the local measurement HTTP API for live service status.
-Only fixed, read-only operations are exposed; there is no arbitrary command
-tool, no write operation, and no upload/restart path.
+The SSH tools are fixed and read-only.  Authorized bot users may also update
+the machine model/recipe through the HTTP API; there is no arbitrary command
+tool and no upload/restart path.
 """
 
 from __future__ import annotations
 
+import copy
+import json
 import os
 import re
 import shlex
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -22,6 +26,21 @@ import requests
 
 DEVICE_CONTAINERS = ("profilometer-measurement", "measure-v2")
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
+MODEL_WRITE_ROOTS = {
+    "name",
+    "bottleHeight",
+    "gripperPickupOffset",
+    "positions",
+    "positionsLoaded",
+    "photoXY",
+    "photoZTaught",
+    "cameraScales",
+    "cameraExposures",
+    "localization",
+    "direction",
+    "items",
+}
+PROTECTED_ITEM_FIELDS = {"id", "teaching", "scaleSample"}
 
 
 def _validate_id(value: Any, label: str) -> str:
@@ -29,6 +48,93 @@ def _validate_id(value: Any, label: str) -> str:
     if not ID_RE.fullmatch(text):
         raise DeviceAccessError(f"{label} is not a valid identifier")
     return text
+
+
+def _pointer_parts(path: Any) -> list[str]:
+    text = str(path or "")
+    if text in ("", "/"):
+        return []
+    if not text.startswith("/"):
+        raise DeviceAccessError("path must be a JSON Pointer starting with /")
+    return [part.replace("~1", "/").replace("~0", "~") for part in text[1:].split("/")]
+
+
+def _pointer_escape(token: str) -> str:
+    return token.replace("~", "~0").replace("/", "~1")
+
+
+def _get_pointer(data: Any, parts: list[str]) -> Any:
+    current = data
+    for part in parts:
+        if isinstance(current, list):
+            if not part.isdigit():
+                raise DeviceAccessError("JSON Pointer array index must be numeric")
+            index = int(part)
+            if index < 0 or index >= len(current):
+                raise DeviceAccessError("JSON Pointer array index out of range")
+            current = current[index]
+        elif isinstance(current, dict):
+            if part not in current:
+                raise DeviceAccessError(f"JSON Pointer not found: {part!r}")
+            current = current[part]
+        else:
+            raise DeviceAccessError("JSON Pointer traverses a non-container value")
+    return current
+
+
+def _set_pointer(data: Any, parts: list[str], value: Any) -> None:
+    if not parts:
+        raise DeviceAccessError("cannot replace the whole model")
+    current = data
+    for part in parts[:-1]:
+        if isinstance(current, list):
+            if not part.isdigit():
+                raise DeviceAccessError("JSON Pointer array index must be numeric")
+            index = int(part)
+            if index < 0 or index >= len(current):
+                raise DeviceAccessError("JSON Pointer array index out of range")
+            current = current[index]
+        elif isinstance(current, dict):
+            if part not in current:
+                raise DeviceAccessError(f"JSON Pointer parent not found: {part!r}")
+            current = current[part]
+        else:
+            raise DeviceAccessError("JSON Pointer traverses a non-container value")
+    last = parts[-1]
+    if isinstance(current, list):
+        if not last.isdigit():
+            raise DeviceAccessError("JSON Pointer array index must be numeric")
+        index = int(last)
+        if index < 0 or index >= len(current):
+            raise DeviceAccessError("JSON Pointer array index out of range")
+        current[index] = value
+    elif isinstance(current, dict):
+        if last not in current:
+            raise DeviceAccessError(f"JSON Pointer leaf not found: {last!r}")
+        current[last] = value
+    else:
+        raise DeviceAccessError("JSON Pointer parent is not a container")
+
+
+def _validate_model_write_path(parts: list[str]) -> None:
+    if not parts:
+        raise DeviceAccessError("cannot replace the whole model")
+    root = parts[0]
+    if root not in MODEL_WRITE_ROOTS:
+        raise DeviceAccessError(f"top-level field is not writable: {root}")
+    if root == "items":
+        if len(parts) < 3 or not parts[1].isdigit():
+            raise DeviceAccessError("item writes must target /items/<index>/<field>")
+        if parts[2] in PROTECTED_ITEM_FIELDS:
+            raise DeviceAccessError(f"item field is protected: {parts[2]}")
+        if parts[2] in {"algorithm", "searchAlgorithm", "additionalOutputs"} and len(parts) < 5:
+            raise DeviceAccessError(
+                f"item field {parts[2]} must be edited through a nested parameter path"
+            )
+    if root in {"localization", "direction"} and len(parts) < 4:
+        raise DeviceAccessError(
+            f"{root} must be edited through /{root}/algorithm/edit/..."
+        )
 
 
 class DeviceAccessError(Exception):
@@ -41,6 +147,7 @@ class DeviceAccess:
     user: str
     http_base: str
     ssh_key: str = ""
+    backup_dir: str = ""
     timeout: int = 20
 
     def fetched_at(self) -> str:
@@ -97,6 +204,28 @@ class DeviceAccess:
         except Exception as exc:  # noqa: BLE001 - surface a concise tool error
             raise DeviceAccessError(f"deploy_1 HTTP read failed: {exc}") from exc
 
+    def _http_put(self, path: str, body: dict) -> dict:
+        session = requests.Session()
+        session.trust_env = False
+        try:
+            response = session.put(
+                self.http_base.rstrip("/") + path, json=body, timeout=30
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise DeviceAccessError(f"deploy_1 HTTP write failed: {exc}") from exc
+        if not response.ok:
+            detail = response.text[:1000].strip()
+            raise DeviceAccessError(
+                f"deploy_1 HTTP write failed (HTTP {response.status_code}): {detail}"
+            )
+        try:
+            data = response.json()
+        except Exception as exc:  # noqa: BLE001
+            raise DeviceAccessError("deploy_1 write returned non-JSON response") from exc
+        if not isinstance(data, dict):
+            raise DeviceAccessError("deploy_1 write returned non-object JSON")
+        return data
+
     def list_models(self) -> dict:
         data = self._http_get("/machine-mvp/models")
         items = data.get("items") if isinstance(data, dict) else None
@@ -116,6 +245,202 @@ class DeviceAccess:
                 }
             )
         return {"total": len(summaries), "items": summaries}
+
+    def _search_parameter_sets(self, data: dict) -> list[dict]:
+        found: list[dict] = []
+
+        def walk(node: Any, path: list[str]) -> None:
+            if isinstance(node, dict):
+                search = node.get("search")
+                if isinstance(search, dict):
+                    found.append(
+                        {
+                            "path": "/" + "/".join(_pointer_escape(part) for part in path + ["search"]),
+                            "values": search,
+                        }
+                    )
+                for key, value in node.items():
+                    if key in {"teaching", "images", "searchRotationPreview"}:
+                        continue
+                    walk(value, path + [str(key)])
+            elif isinstance(node, list):
+                for index, value in enumerate(node):
+                    walk(value, path + [str(index)])
+
+        walk(data, [])
+        found.sort(key=lambda item: item["path"])
+        return found
+
+    def _model_summary(self, model: dict) -> dict:
+        items = []
+        for index, item in enumerate(model.get("items") or []):
+            if not isinstance(item, dict):
+                continue
+            items.append(
+                {
+                    "index": index,
+                    "id": item.get("id"),
+                    "name": item.get("name"),
+                    "kind": item.get("kind"),
+                    "serial": item.get("serial"),
+                    "measurementName": item.get("measurementName"),
+                    "unit": item.get("unit"),
+                    "actualMillimeters": item.get("actualMillimeters"),
+                    "minimumScore": item.get("minimumScore"),
+                }
+            )
+        localization = model.get("localization") or {}
+        direction = model.get("direction") or {}
+        return {
+            "id": model.get("id"),
+            "name": model.get("name"),
+            "revision": model.get("revision"),
+            "updatedAt": model.get("updatedAt"),
+            "bottleHeight": model.get("bottleHeight"),
+            "gripperPickupOffset": model.get("gripperPickupOffset"),
+            "positions": model.get("positions"),
+            "photoXY": model.get("photoXY"),
+            "cameraScales": model.get("cameraScales"),
+            "cameraExposures": model.get("cameraExposures"),
+            "measurementReadiness": model.get("measurementReadiness"),
+            "localization": {
+                "serial": localization.get("serial"),
+                "cameraID": localization.get("cameraID"),
+                "width": localization.get("width"),
+                "height": localization.get("height"),
+            },
+            "direction": {
+                "referenceAngle": direction.get("referenceAngle"),
+                "before": direction.get("before"),
+                "after": direction.get("after"),
+                "period": direction.get("period"),
+                "minimumScore": direction.get("minimumScore"),
+            },
+            "items": items,
+            "search_parameters": self._search_parameter_sets(model),
+        }
+
+    def get_model_summary(self, model_id: Any) -> dict:
+        model = _validate_id(model_id, "model_id")
+        data = self._http_get("/machine-mvp/models/" + model)
+        if not isinstance(data, dict):
+            raise DeviceAccessError("deploy_1 model response is not an object")
+        return self._model_summary(data)
+
+    def read_model_path(self, model_id: Any, path: str = "") -> dict:
+        model = _validate_id(model_id, "model_id")
+        data = self._http_get("/machine-mvp/models/" + model)
+        if not isinstance(data, dict):
+            raise DeviceAccessError("deploy_1 model response is not an object")
+        parts = _pointer_parts(path)
+        if not parts:
+            summary = self._model_summary(data)
+            summary["path"] = "/"
+            return summary
+        value = _get_pointer(data, parts)
+        serialized = json.dumps(value, ensure_ascii=False)
+        truncated = len(serialized) > 12000
+        if truncated:
+            value = serialized[:12000]
+        return {
+            "model_id": model,
+            "revision": data.get("revision"),
+            "path": "/" + "/".join(_pointer_escape(part) for part in parts),
+            "value": value,
+            "truncated": truncated,
+        }
+
+    def _backup_model(self, model: dict) -> str:
+        directory = Path(
+            self.backup_dir
+            or (Path.home() / ".local" / "share" / "superagent" / "model-backups")
+        ).expanduser()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            filename = (
+                f"{_validate_id(model.get('id'), 'model_id')}"
+                f"-rev{model.get('revision')}"
+                f"-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json"
+            )
+            path = directory / filename
+            path.write_text(json.dumps(model, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(path, 0o600)
+        except Exception as exc:  # noqa: BLE001
+            raise DeviceAccessError(f"cannot back up model before write: {exc}") from exc
+        return str(path)
+
+    def update_model(
+        self,
+        model_id: Any,
+        expected_revision: Any,
+        changes: Any,
+        dry_run: bool = False,
+    ) -> dict:
+        model_id = _validate_id(model_id, "model_id")
+        try:
+            revision = int(expected_revision)
+        except (TypeError, ValueError) as exc:
+            raise DeviceAccessError("expected_revision must be an integer") from exc
+        if not isinstance(changes, list) or not changes:
+            raise DeviceAccessError("changes must be a non-empty list")
+
+        current = self._http_get("/machine-mvp/models/" + model_id)
+        if not isinstance(current, dict):
+            raise DeviceAccessError("deploy_1 model response is not an object")
+        current_revision = int(current.get("revision") or 0)
+        if current_revision != revision:
+            raise DeviceAccessError(
+                f"revision conflict: expected {revision}, current {current_revision}; "
+                "read the model again before saving"
+            )
+
+        updated = copy.deepcopy(current)
+        applied: list[dict] = []
+        for change in changes:
+            if not isinstance(change, dict) or "path" not in change or "value" not in change:
+                raise DeviceAccessError("each change must contain path and value")
+            path = str(change["path"])
+            parts = _pointer_parts(path)
+            _validate_model_write_path(parts)
+            old = copy.deepcopy(_get_pointer(updated, parts))
+            _set_pointer(updated, parts, copy.deepcopy(change["value"]))
+            new = _get_pointer(updated, parts)
+            if old != new:
+                applied.append(
+                    {
+                        "path": "/" + "/".join(_pointer_escape(part) for part in parts),
+                        "old": old,
+                        "new": new,
+                    }
+                )
+        if not applied:
+            return {
+                "model_id": model_id,
+                "revision": current_revision,
+                "changed": False,
+                "dry_run": bool(dry_run),
+                "changes": [],
+            }
+        if dry_run:
+            return {
+                "model_id": model_id,
+                "revision": current_revision,
+                "changed": True,
+                "dry_run": True,
+                "changes": applied,
+            }
+
+        backup = self._backup_model(current)
+        saved = self._http_put("/machine-mvp/models/" + model_id, updated)
+        return {
+            "model_id": model_id,
+            "before_revision": current_revision,
+            "after_revision": saved.get("revision"),
+            "changed": True,
+            "dry_run": False,
+            "changes": applied,
+            "backup": backup,
+        }
 
     def list_runs(self, model_id: Any, limit: int = 20) -> dict:
         model = _validate_id(model_id, "model_id")
@@ -220,4 +545,20 @@ def device_access_from_env() -> DeviceAccess | None:
         "DEPLOY1_HTTP_BASE", f"http://{host}:6510/api/measurement/v1"
     ).strip()
     key = os.getenv("DEPLOY1_SSH_KEY", "").strip()
-    return DeviceAccess(host=host, user=user, http_base=http_base, ssh_key=key)
+    backup_dir = os.getenv("DEPLOY1_BACKUP_DIR", "").strip()
+    return DeviceAccess(
+        host=host,
+        user=user,
+        http_base=http_base,
+        ssh_key=key,
+        backup_dir=backup_dir,
+    )
+
+
+def device_write_users_from_env() -> set[str]:
+    """Mattermost user IDs allowed to modify models/recipes."""
+    return {
+        item.strip()
+        for item in os.getenv("SUPERAGENT_WRITE_USERS", "").split(",")
+        if item.strip()
+    }

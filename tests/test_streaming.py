@@ -146,7 +146,7 @@ class StreamingTests(unittest.TestCase):
         retrieved = []
         streamed = []
 
-        def fake_llm(query, hits, identity_context=None, on_text=None, code_access=None, on_activity=None, attachments=None, device_access=None):
+        def fake_llm(query, hits, identity_context=None, on_text=None, code_access=None, on_activity=None, attachments=None, device_access=None, allow_device_write=None):
             if on_text is not None:
                 on_text("生成的")
                 on_text("生成的回答")
@@ -173,7 +173,7 @@ class StreamingTests(unittest.TestCase):
                 return {"id": "status-1"}
             return {}
 
-        def fake_answer(question, kb_root, user_id=None, directory=None, on_retrieved=None, on_text=None, on_activity=None, attachments=None, device_access=None):
+        def fake_answer(question, kb_root, user_id=None, directory=None, on_retrieved=None, on_text=None, on_activity=None, attachments=None, device_access=None, allow_device_write=None):
             doc = superagent_bot.Document(
                 path="wiki/示例.md", title="示例文章", text="# 示例文章\n\n正文", tokens=[]
             )
@@ -233,7 +233,7 @@ class StreamingTests(unittest.TestCase):
                 return {"id": "status-1"}
             return {}
 
-        def fake_answer(question, kb_root, user_id=None, directory=None, on_retrieved=None, on_text=None, on_activity=None, attachments=None, device_access=None):
+        def fake_answer(question, kb_root, user_id=None, directory=None, on_retrieved=None, on_text=None, on_activity=None, attachments=None, device_access=None, allow_device_write=None):
             return "最终回答"
 
         bot = superagent_bot.MattermostBot.__new__(superagent_bot.MattermostBot)

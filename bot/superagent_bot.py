@@ -48,6 +48,7 @@ from device_access import (
     DeviceAccess,
     DeviceAccessError,
     device_access_from_env,
+    device_write_users_from_env,
 )
 
 
@@ -56,7 +57,7 @@ LOG = logging.getLogger("dept-super-agent")
 STREAM_UPDATE_INTERVAL_SECONDS = 0.6
 TYPING_REFRESH_INTERVAL_SECONDS = 2.0
 PROGRESS_SEARCHING_TEXT = "⏳ super-agent 正在输入… 正在检索部门知识库 dept-kb…"
-MAX_CODE_TOOL_ROUNDS = 4
+MAX_CODE_TOOL_ROUNDS = 6
 MAX_CHAT_ATTACHMENTS = 4
 MAX_CHAT_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
@@ -344,6 +345,16 @@ def _tool_activity_text(name: str, raw_args: str) -> str:
             + str(args.get("container", "?"))
             + ")"
         )
+    if name == "deploy1_update_model":
+        return (
+            "deploy1_update_model("
+            + str(args.get("model_id", "?"))
+            + ", rev "
+            + str(args.get("expected_revision", "?"))
+            + ")"
+        )
+    if name == "deploy1_get_model":
+        return "deploy1_get_model(" + str(args.get("model_id", "?")) + ")"
     if name.startswith("deploy1_"):
         return name
     return f"{name}(…)"
@@ -403,8 +414,8 @@ def execute_code_tool(code_access: CodeAccess, name: str, raw_args: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _device_tool_schemas() -> list[dict]:
-    return [
+def _device_tool_schemas(allow_write: bool = False) -> list[dict]:
+    schemas = [
         {
             "type": "function",
             "function": {
@@ -516,13 +527,88 @@ def _device_tool_schemas() -> list[dict]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_get_model",
+                "description": (
+                    "只读：读取 deploy_1 上某个机台模型/配方的概要，包含 revision、"
+                    "瓶型参数、测量项索引和所有 search 参数集合（含 JSON Pointer 路径）。"
+                    "修改模型前先用它获取 revision 和参数路径。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {"model_id": {"type": "string"}},
+                    "required": ["model_id"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deploy1_read_model",
+                "description": (
+                    "只读：按 JSON Pointer 读取 deploy_1 模型/配方中的一段配置"
+                    "（例如 /localization/algorithm/edit/localization/search）。"
+                    "path 为空时返回模型概要；过大内容会被截断。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "model_id": {"type": "string"},
+                        "path": {"type": "string"},
+                    },
+                    "required": ["model_id"],
+                },
+            },
+        },
     ]
+    if allow_write:
+        schemas.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": "deploy1_update_model",
+                    "description": (
+                        "读写：修改 deploy_1 上机台模型/配方中的参数，并整模保存。"
+                        "必须带当前 revision；每个 change 用 JSON Pointer 指定参数路径。"
+                        "支持修改 search 参数、测量项参数、location/direction 参数等；"
+                        "写入前会自动备份旧模型，保存后用返回的新 revision 继续。"
+                        "dry_run=true 时只返回差异，不保存。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "model_id": {"type": "string"},
+                            "expected_revision": {"type": "integer"},
+                            "dry_run": {"type": "boolean"},
+                            "changes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "path": {"type": "string"},
+                                        "value": {},
+                                    },
+                                    "required": ["path", "value"],
+                                },
+                            },
+                        },
+                        "required": ["model_id", "expected_revision", "changes"],
+                    },
+                },
+            }
+        )
+    return schemas
 
 
 def execute_device_tool(
-    device_access: DeviceAccess, name: str, raw_args: str
+    device_access: DeviceAccess,
+    name: str,
+    raw_args: str,
+    allow_write: bool = False,
 ) -> str:
-    """Run one allowlisted read-only deploy_1 tool and return JSON for the LLM."""
+    """Run one allowlisted deploy_1 tool and return JSON for the LLM."""
 
     try:
         args = json.loads(raw_args or "{}")
@@ -610,6 +696,44 @@ def execute_device_tool(
                     args.get("run_id", ""), args.get("tail_logs", 0)
                 ),
             }
+        elif name == "deploy1_get_model":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                **device_access.get_model_summary(args.get("model_id", "")),
+            }
+        elif name == "deploy1_read_model":
+            payload = {
+                "ok": True,
+                "tool": name,
+                "device": "deploy_1",
+                "fetched_at": device_access.fetched_at(),
+                **device_access.read_model_path(
+                    args.get("model_id", ""), str(args.get("path") or "")
+                ),
+            }
+        elif name == "deploy1_update_model":
+            if not allow_write:
+                payload = {
+                    "ok": False,
+                    "tool": name,
+                    "error": "model writes require an authorized user",
+                }
+            else:
+                payload = {
+                    "ok": True,
+                    "tool": name,
+                    "device": "deploy_1",
+                    "fetched_at": device_access.fetched_at(),
+                    **device_access.update_model(
+                        args.get("model_id", ""),
+                        args.get("expected_revision"),
+                        args.get("changes"),
+                        bool(args.get("dry_run", False)),
+                    ),
+                }
         else:
             payload = {"ok": False, "error": f"unknown device tool: {name}"}
     except (DeviceAccessError, ValueError, TypeError) as exc:
@@ -625,6 +749,7 @@ def execute_tool(
     device_access: DeviceAccess | None,
     name: str,
     raw_args: str,
+    allow_device_write: bool = False,
 ) -> str:
     if name.startswith("deploy1_"):
         if device_access is None:
@@ -632,7 +757,9 @@ def execute_tool(
                 {"ok": False, "error": "deploy_1 access is not configured"},
                 ensure_ascii=False,
             )
-        return execute_device_tool(device_access, name, raw_args)
+        return execute_device_tool(
+            device_access, name, raw_args, allow_write=allow_device_write
+        )
     if code_access is None:
         return json.dumps(
             {"ok": False, "error": "code access is not configured"},
@@ -718,6 +845,7 @@ def llm_answer(
     on_activity: Callable[[str], None] | None = None,
     attachments: list[ChatAttachment] | None = None,
     device_access: DeviceAccess | None = None,
+    allow_device_write: bool = False,
 ) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     base_url = os.getenv("LLM_BASE_URL", "").strip()
@@ -747,7 +875,7 @@ def llm_answer(
 
     system = (
         "你是工业事业部的 Super-agent，负责基于部门知识库 dept-kb 回答问题。"
-        "回答依据只能是用户消息中提供的编号资料、聊天附件，以及只读工具返回的源码或设备数据；"
+        "回答依据只能是用户消息中提供的编号资料、聊天附件，以及工具返回的源码、设备数据或模型修改结果；"
         "不要编造资料里没有的数字、接口、责任人、日期或结论。"
         "回答要简洁、中文，先给结论，再给依据或下一步。引用资料时用 [1]、[2] 这样的编号。"
         "引用聊天附件时用 [A1]、[A2] 这样的编号。"
@@ -782,12 +910,11 @@ def llm_answer(
             LOG.warning("could not read repo versions: %s", exc)
     if device_access is not None:
         system += (
-            "\n\n你可以只读访问部署机 deploy_1 的实时设备信息，使用工具："
+            "\n\n你可以访问部署机 deploy_1 的实时设备和历史检测数据，使用工具："
             "deploy1_system_status、deploy1_docker_ps、deploy1_docker_logs、"
             "deploy1_disk、deploy1_uptime；也可以用 deploy1_list_models、"
             "deploy1_list_runs、deploy1_get_run 查询历史配方与检测结果。"
-            "这些工具只能只读查询；不能重启、升级或修改容器，不能改配置、写文件，"
-            "也不能执行任意命令。"
+            "这些查询工具只读；不能重启、升级或修改容器，不能写文件或执行任意命令。"
             "当问题涉及 deploy_1 当前状态、服务版本、容器健康、磁盘、日志或实时相机状态时，"
             "先调用工具查实时数据；dept-kb 中关于 deploy_1 的记录可能是历史，不能当作当前状态。"
             "当问题涉及某天、某个瓶型的历史运行或报错时，先用 deploy1_list_models 找到 model_id，"
@@ -795,6 +922,28 @@ def llm_answer(
             "不要因为当前 /system/status 只有实时数据就断言历史记录不可查。"
             "引用设备证据时写明工具名、deploy_1 和查询时间。"
         )
+        if allow_device_write:
+            system += (
+                "\n\n当前请求者已获授权修改 deploy_1 的机台模型/配方。"
+                "修改配方时：先用 deploy1_get_model 读取当前 revision 和参数路径，"
+                "必要时用 deploy1_read_model 读取具体配置；"
+                "然后用 deploy1_update_model 传入 expected_revision 和 changes 保存。"
+                "只能修改 /name、/bottleHeight、/gripperPickupOffset、/positions、"
+                "/cameraScales、/cameraExposures、/localization/...、/direction/...、"
+                "/items/<index>/... 中允许的配方字段；"
+                "不能修改 id、revision、images、teaching、scaleSample 等受保护字段。"
+                "除非用户明确要求，否则优先调整 search/检测参数，不要改瓶高、位置、"
+                "实际尺寸、标定或机械参数。"
+                "写操作必须是一次小步改动并保留旧 revision 备份；"
+                "可用 dry_run=true 先看差异再保存。"
+                "保存后回报模型名、旧/新 revision、改动路径、实际新值和备份位置；"
+                "如果模型正在运行或服务器拒绝保存，把错误原因告诉用户，不要反复重试。"
+            )
+        else:
+            system += (
+                "\n\n当前请求者没有模型/配方写权限，只能进行只读查询，"
+                "不要尝试修改 deploy_1 的模型。"
+            )
     user = ""
     if identity_context is not None:
         user += identity_context.prompt + "\n\n"
@@ -826,7 +975,7 @@ def llm_answer(
     if code_access is not None:
         tool_schemas.extend(_code_tool_schemas())
     if device_access is not None:
-        tool_schemas.extend(_device_tool_schemas())
+        tool_schemas.extend(_device_tool_schemas(allow_device_write))
     tools_enabled = bool(tool_schemas)
 
     payload = {
@@ -900,7 +1049,11 @@ def llm_answer(
                         except Exception:  # noqa: BLE001 - UI callback must not kill a tool loop
                             LOG.exception("code-tool activity callback failed")
                     result_text = execute_tool(
-                        code_access, device_access, name, raw_args
+                        code_access,
+                        device_access,
+                        name,
+                        raw_args,
+                        allow_device_write=allow_device_write,
                     )
                     messages.append(
                         {
@@ -970,6 +1123,11 @@ def answer_question(
         directory = load_directory(kb_root)
     code_access = code_access_from_env()
     device_access = device_access_from_env()
+    allow_device_write = bool(
+        device_access is not None
+        and user_id
+        and user_id in device_write_users_from_env()
+    )
     identity_context = identity_context_for(directory, user_id)
     peer_block = format_peer_block(suggest_peers(directory, user_id, query))
 
@@ -993,6 +1151,7 @@ def answer_question(
         on_activity=on_activity,
         attachments=attachments,
         device_access=device_access,
+        allow_device_write=allow_device_write,
     )
     if not answer:
         if hits:
@@ -1031,7 +1190,9 @@ def answer_question(
     if code_access is not None:
         basis_parts.append("只读代码镜像")
     if device_access is not None:
-        basis_parts.append("deploy_1 只读设备访问")
+        basis_parts.append(
+            "deploy_1 模型/配方读写" if allow_device_write else "deploy_1 只读设备访问"
+        )
     if attachments:
         basis_parts.append("聊天附件")
     basis = "、".join(basis_parts)
