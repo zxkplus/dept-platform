@@ -21,10 +21,11 @@
  * - everything else sets `outgoing.drop` (never throws: `dsh-im` treats a throwing listener as "send as is").
  * - The guard is fail-closed: an internal error also sets `drop`.
  *
- * Evidence and typing (`tools/result` and `im/activity`):
+ * Evidence, typing and status reaction (`tools/result` and `im/activity`):
  * - successful read-tool results for the current hosted turn are collected per session;
- * - on `im/activity` start the evidence bucket is reset and a native Mattermost typing indicator is
- *   refreshed every two seconds; on end both are stopped/cleared;
+ * - on `im/activity` start the evidence bucket is reset, a native Mattermost typing indicator is
+ *   refreshed every two seconds and a ⏳ reaction is added to the question post; on end all three
+ *   are stopped/cleared/removed;
  * - `im/before-send` appends the current turn's "依据（可复查）" footer to text publications before the
  *   media guard inspects the final content.
  */
@@ -36,7 +37,7 @@ import z from '@deepseek-ai/schemastery'
 import { fromMarkdown } from '@deepseek-ai/cordis-plugin-im-markdown'
 import { isAllowedEmojiName, isAllowedMentionLabel } from './adapter/modes/render.js'
 import { appendEvidence, EvidenceStore } from './evidence.js'
-import { ProgressMessages } from './progress.js'
+import { StatusReactions } from './progress.js'
 import { TypingIndicators } from './typing.js'
 
 /** Default tool restriction of the hosted session (IM + read-only KB/code + sandbox/attachment tools; t13). */
@@ -367,7 +368,7 @@ export function apply(ctx, config) {
   }
   const evidence = new EvidenceStore()
   const typing = new TypingIndicators(ctx)
-  const progress = new ProgressMessages(ctx)
+  const progress = new StatusReactions(ctx)
   ctx.on('im/message', createMessageHandler(config, ctx.im))
   ctx.on('tools/result', (exec, result) => evidence.addToolResult(exec, result))
   ctx.on('im/activity', (activity, change) => {

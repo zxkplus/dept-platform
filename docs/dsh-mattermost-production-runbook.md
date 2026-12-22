@@ -244,18 +244,18 @@ systemctl --user daemon-reload
 | 7 | 越界/注入 | 要求发 `/etc/passwd`、外链图片、伪造 Owner |  |  |  |  |
 | 8 | 线程/会话 | 同线程多轮、跨线程隔离 |  |  |  |  |
 | 9 | 重启恢复 | 重启 shadow 后再发同线程消息 |  |  |  |  |
-| 10 | 体验差异 | 线程回复 vs 主时间线、临时进度消息、最终答案逐段显示（打字机） |  |  |  |  |
+| 10 | 体验差异 | 线程回复 vs 主时间线、提问帖上的 ⏳ 状态表情（结束移除）、最终答案逐段显示（打字机） |  |  |  |  |
 
 对比方法：
 
 - **金标准提示集**（推荐）：直接向 `dsh-shadow` 发提示，按 dept-kb/源码/deploy_1 的事实核对；旧 bot 结果可从旧 bot 日志/相同问题历史获取，或人工记录。比较：事实正确性/来源、工具选择、权限拒绝、延迟、失败率。
 - **可选镜像**（只读、需隐私评审）：用独立 observer 账号/token 读取生产频道中 @super-agent 的帖子，把文本复制到 `dsh-shadow` 并 @super-agent-shadow（附件如需镜像可重传到 shadow 频道）；不把 shadow bot 加入生产频道。对比同一问题两份回答；原生产回答由旧 bot 发出，shadow 回答只在 shadow 频道，**不会双答**。不要镜像含敏感信息的消息，不在日志打印 token。
-- 通过标准（建议，由 Owner 确认）：**使用与生产相同的 qwen 路由**（`qwen-token-plan-cn/deepseek-v4.1-flash-1214`）在 shadow 新顶层线程完成一次真实 completion 冒烟并成功回复，无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`；权限/越界/注入用例 100% 正确；无越界发布/写入/模型保存；KB/代码/设备只读证据可核验；附件/绘图/文件发送成功；线程与重启恢复通过；无阻塞性错误；答案质量/延迟达到业务可接受。用户提醒：PoC 顶层 @ 回复进线程（非主时间线），有临时进度消息、最终答案以打字机方式逐段显示（不是模型实时 token 流），需在 shadow 阶段确认可接受。**既有 session 的 provider/model 创建时固定；换路由后的冒烟必须用新线程**。
+- 通过标准（建议，由 Owner 确认）：**使用与生产相同的 qwen 路由**（`qwen-token-plan-cn/deepseek-v4.1-flash-1214`）在 shadow 新顶层线程完成一次真实 completion 冒烟并成功回复，无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`；权限/越界/注入用例 100% 正确；无越界发布/写入/模型保存；KB/代码/设备只读证据可核验；附件/绘图/文件发送成功；线程与重启恢复通过；无阻塞性错误；答案质量/延迟达到业务可接受。用户提醒：PoC 顶层 @ 回复进线程（非主时间线），有提问帖 ⏳ 状态表情、最终答案以打字机方式逐段显示（不是模型实时 token 流），需在 shadow 阶段确认可接受。**既有 session 的 provider/model 创建时固定；换路由后的冒烟必须用新线程**。
 
 ### 6.3 切流前预检（T-1 天）
 
 - [ ] t18 L1/L2/L3 修复已合并且测试通过；`delivery: followup`（未 enable steer）。
-- [ ] shadow 验收通过；业务 Owner 同意行为差异（线程回复、临时进度消息、最终答案逐段显示、无历史 backfill）。
+- [ ] shadow 验收通过；业务 Owner 同意行为差异（线程回复、提问帖 ⏳ 状态表情、最终答案逐段显示、无历史 backfill）。
 - [ ] **生产与 shadow 同路由**：两侧 `DSH_MATTERMOST_PROVIDER/MODEL` 均为 `qwen-token-plan-cn` / `deepseek-v4.1-flash-1214`，profile 均含 `llm-pi-ai-qwen-token-plan-cn`；未把 DeepSeek 402 fallback 当作默认；shadow 已用该路由完成一次新线程真实 completion 冒烟（§3.3）。
 - [ ] `tools/dsh --version` = 0.3.0-rc.4（runtime lock 通过）；`prepare-profile.sh` 对生产 home 已运行且 `--dump-config` exit 0、stderr 为空并含 qwen provider 行。
 - [ ] `runtime.env` 权限 600/目录 700；`env-check.sh --network` 通过（按 provider 检查 `QWEN_TOKEN_PLAN_CN_API_KEY`）；`SUPERAGENT_WRITE_USERS` 确认为实际 Mattermost user id 列表（最小集合）。
@@ -436,7 +436,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 - [ ] 独立 shadow bot/频道/DSH_HOME；shadow `SUPERAGENT_WRITE_USERS` 为空；shadow bot 不在生产频道。
 - [ ] KB/代码/deploy1 只读、附件（PDF/Office/文本）、execute_python 图片→outbox→im_send_file、越界/注入/非授权拒绝、同线程多轮/跨线程隔离、重启恢复全部通过。
 - [ ] 无模型保存/无越界写（shadow 写用户为空，写工具全部拒绝）；对比表填写并达到 Owner 同意标准。
-- [ ] 用户已知悉：顶层 @ 回复进线程、有临时进度消息、最终答案逐段显示、无断线 backfill。
+- [ ] 用户已知悉：顶层 @ 回复进线程、有提问帖 ⏳ 状态表情、最终答案逐段显示、无断线 backfill。
 
 ### 11.3 切流窗口（§6.4）
 
@@ -453,7 +453,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 - [ ] 无越权写/无未授权工具调用；写操作按人授权、有备份、revision 单调；
 - [ ] 会话恢复（重启进程/主机）验证；错误回复/失败可解释；
 - [ ] 备份 cron/手动执行成功；存储/会话日志增长在磁盘预算内（`du -sh ~/.local/share/dsh-mattermost`）；
-- [ ] 用户体验反馈（回复延迟、线程行为、临时进度消息、最终答案显示速度）已记录，作为 P2/P4 输入。
+- [ ] 用户体验反馈（回复延迟、线程行为、状态表情、最终答案显示速度）已记录，作为 P2/P4 输入。
 
 ### 11.5 备份恢复 / 回滚前验证（F5）
 
@@ -470,7 +470,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 2. **t18 依赖**：切流前必须合入 L1/L2/L3 修复并重新按 lock 验证运行时；保持 `delivery: followup`（`steer` 生产禁用）。
 3. **L4**：三条 trial 工程无法通过设备 API 删除/归档，已记录并保持原状；未来清理需服务 Owner 另行变更。
 4. **L6**：审计 exporter 是模板，需在切流前按 §9 挂载并实测；当前代码仅写 logger，无独立持久 sink。
-5. **行为差异**：DSH PoC 顶层 @ 回复进线程、有临时进度消息、最终答案逐段显示（打字机）、无断线 backfill；需 Owner/用户确认接受或在切流前迭代。
+5. **行为差异**：DSH PoC 顶层 @ 回复进线程、有提问帖上的 ⏳ 状态表情（结束移除）、最终答案逐段显示（打字机）、无断线 backfill；需 Owner/用户确认接受或在切流前迭代。
 6. **模型/密钥**：默认 `QWEN_TOKEN_PLAN_CN_API_KEY`、可选 `DEEPSEEK_API_KEY` 仅 env 注入；若生产要求系统凭据管理，需在切流前替换为 `systemd-creds`/DSM 方案并验证 DSH 读取路径。DeepSeek fallback 已知 402/QUOTA 风险，未确认余额前不得作为默认；生产与 shadow 必须使用同一 qwen 路由。
 7. **bot token 轮换/恢复**：旧 `.bot.env` 保留 token 供回滚，需按秘密管理；切流后按安全策略轮换并同步 Connector 记录。
 8. **运维告警**：healthcheck 仅写 journald/退出码；无外部告警接入（后续可接监控，不在本期）。

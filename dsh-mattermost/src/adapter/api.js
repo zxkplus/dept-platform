@@ -180,13 +180,31 @@ export class MattermostApi {
   }
 
   /**
-   * `DELETE /api/v4/posts/{postId}` — remove a post.  Used to clean up a temporary progress message.
-   * @param {string} postId
+   * `POST /api/v4/reactions` — add one reaction to a post as the given user.
+   * @param {{ userId: string, postId: string, emojiName: string }} body
    * @param {AbortSignal} [signal]
    */
-  async deletePost(postId, signal) {
-    if (typeof postId !== 'string' || !postId) throw new Error('Mattermost delete requires a post id')
-    await this.rawRequest('DELETE', `/api/v4/posts/${seg(postId)}`, {
+  async addReaction(body, signal) {
+    if (!body?.userId || !body?.postId || !body?.emojiName) {
+      throw new Error('Mattermost reaction requires user, post and emoji')
+    }
+    await this.rawRequest('POST', '/api/v4/reactions', {
+      json: { user_id: body.userId, post_id: body.postId, emoji_name: body.emojiName },
+      signal,
+      timeoutMs: Math.max(this.timeoutMs, 20_000),
+    })
+  }
+
+  /**
+   * `DELETE /api/v4/users/{userId}/posts/{postId}/reactions/{emojiName}`.
+   * @param {{ userId: string, postId: string, emojiName: string }} body
+   * @param {AbortSignal} [signal]
+   */
+  async removeReaction(body, signal) {
+    if (!body?.userId || !body?.postId || !body?.emojiName) {
+      throw new Error('Mattermost reaction requires user, post and emoji')
+    }
+    await this.rawRequest('DELETE', `/api/v4/users/${seg(body.userId)}/posts/${seg(body.postId)}/reactions/${seg(body.emojiName)}`, {
       signal,
       timeoutMs: Math.max(this.timeoutMs, 20_000),
     })

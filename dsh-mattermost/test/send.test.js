@@ -116,29 +116,23 @@ test('sendTyping posts to the bot typing endpoint and is best effort', async () 
   assert.equal(await failed.bot.sendTyping({ channelId: 'chan-1' }), false)
 })
 
-test('progress messages create, patch and delete through the Mattermost API', async () => {
-  let deleted = false
+test('status reactions add and remove through the Mattermost reactions API', async () => {
   const { ctx, bot } = makeBot((url, config) => {
-    if (config.method === 'DELETE') {
-      deleted = true
-      return new Response('', { status: 200 })
-    }
-    return jsonResponse({ id: 'post-1', message: 'progress', create_at: 1 })
+    if (config.method === 'DELETE') return new Response('', { status: 200 })
+    return jsonResponse({ id: 'reaction-1' })
   })
-  assert.equal(await bot.createProgressMessage({ channelId: 'chan-1', parentId: 'root-1', message: 'progress' }), 'post-1')
-  assert.equal(ctx.calls[0].url, 'http://mm.example/api/v4/posts')
+  bot.selfId = 'bot-id'
+  assert.equal(await bot.addStatusReaction('post-1'), true)
+  assert.equal(ctx.calls[0].url, 'http://mm.example/api/v4/reactions')
+  assert.equal(ctx.calls[0].config.method, 'POST')
   assert.deepEqual(JSON.parse(ctx.calls[0].config.data), {
-    channel_id: 'chan-1',
-    message: 'progress',
-    root_id: 'root-1',
+    user_id: 'bot-id',
+    post_id: 'post-1',
+    emoji_name: 'hourglass_flowing_sand',
   })
-  assert.equal(await bot.patchProgressMessage('post-1', 'updated'), true)
-  assert.equal(ctx.calls[1].url, 'http://mm.example/api/v4/posts/post-1/patch')
-  assert.equal(ctx.calls[1].config.method, 'PUT')
-  assert.deepEqual(JSON.parse(ctx.calls[1].config.data), { message: 'updated' })
-  assert.equal(await bot.deleteProgressMessage('post-1'), true)
-  assert.equal(deleted, true)
-  assert.equal(ctx.calls[2].url, 'http://mm.example/api/v4/posts/post-1')
+  assert.equal(await bot.removeStatusReaction('post-1'), true)
+  assert.equal(ctx.calls[1].url, 'http://mm.example/api/v4/users/bot-id/posts/post-1/reactions/hourglass_flowing_sand')
+  assert.equal(ctx.calls[1].config.method, 'DELETE')
 })
 
 test('long text replies are revealed progressively', async () => {

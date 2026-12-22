@@ -68,11 +68,11 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
   `fetched_at`). `im/before-send` appends a plain-text `依据（可复查）` footer (paths/IDs only, no links) before the media
   guard inspects the final content. `im/activity` start/end drives Mattermost's native typing event
   (`POST /api/v4/users/{self_id}/typing`, refreshed every 2 s); it is best-effort and never blocks an answer.
-- **Visible progress**: a temporary message (`⏳ super-agent 正在输入…`) is created in the channel for a top-level
-  mention, or in the thread for a thread reply, and is patched while the turn runs with the current tool stage and
-  streamed visible assistant text (never `reasoning`). It is deleted at turn end; a failed delete falls back to a
-  short completion notice. In addition, long text replies are revealed with progressive edits after posting
-  (typewriter effect; files and short replies are immediate). This is a synthetic reveal, not live model-token streaming.
+- **Visible progress**: while a turn runs the bot adds one `⏳` reaction
+  (`hourglass_flowing_sand`) to the question post and removes it at turn end — reactions leave no
+  deleted-post tombstone in the channel, unlike a temporary progress message. In addition, long text
+  replies are revealed with progressive edits after posting (typewriter effect; files and short replies
+  are immediate). This is a synthetic reveal, not live model-token streaming.
 - **Recovery**: adapter keeps no mapping; router key is deterministic and `dsh-im` persists `im_sessions` plus Session
   logs under `$DSH_HOME`. Keep `$DSH_HOME` on persistent storage and use one process per home.
 - **Not in this PoC**: live token-streamed final answers (the post is created and then revealed by edits), `/new`/`/clear`
@@ -387,8 +387,8 @@ The suite uses `node:test` and needs no network or Mattermost instance:
 - `test/evidence.test.js` — KB/code/deploy_1 result normalization, commit linking, dedupe/cap, turn reset, and the
   automatic footer only on text publications.
 - `test/typing.test.js` — native typing refresh/stop, thread scoping, and best-effort behavior.
-- `test/progress.test.js` — progress message create/update/delete, thread scoping, visible-text sanitization and
-  reasoning exclusion.
+- `test/progress.test.js` — status reaction add on start / remove on end, replacement across turns, and
+  best-effort behavior for missing or failing adapters.
 - `test/kb.test.js` — marker validation, personal KB refusal, search scope/ranking, skipped index/log/governance files,
   `people/`/`drafts/` refusal, traversal/symlink/64 KiB limits, tool registration and execution, fail-closed start;
   `read_inbound_file` absolute/cwd-relative/root-relative reads, chat-directory scoping (other chat directories
@@ -487,11 +487,11 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
    The persona prompt instructs the model to cite KB paths as plain text and never write Markdown links/images; if a
    model ignores this, the whole publication is dropped (the tool result reports `failed/dropped`).
    `<at>`/`<emoji>` labels are allow-listed (R1) and raw string content is pre-parsed as Markdown (R8).
-4. **Progress and a typewriter reveal, but no live token stream**: `output: none`; the final answer is one
-   `im_reply`/`im_send`/`im_send_file` post. While the turn runs, a temporary progress message shows tool/text
-   activity and is deleted at turn end; the native Mattermost typing indicator is also shown. Long text answers are
-   posted and then revealed with progressive edits, not streamed token-by-token while the model generates. Narrow
-   responsive clients may hide the native indicator, but the progress message is still visible.
+4. **Progress reaction and a typewriter reveal, but no live token stream**: `output: none`; the final answer is one
+   `im_reply`/`im_send`/`im_send_file` post. While the turn runs, a `⏳` reaction sits on the question post and is
+   removed at turn end; the native Mattermost typing indicator is also shown. Long text answers are posted and then
+   revealed with progressive edits, not streamed token-by-token while the model generates. Narrow responsive clients
+   may hide the native indicator, but the reaction and the typewriter reveal remain visible.
 5. **Top-level @ goes to a thread**, not the channel timeline; threads require `@bot` on each message (`addressed` is
    mention-based, `@all`/`@channel` are not treated as addressing).
 6. **No backfill**: Mattermost does not replay missed `posted` events after disconnect; messages posted while DSH is

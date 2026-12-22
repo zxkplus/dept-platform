@@ -24,6 +24,9 @@ import { createResourceHandler } from './resources.js'
 import { uploadResource } from './upload.js'
 import { MattermostWsClient } from './ws.js'
 
+/** Emoji shown on the question post while a turn runs (removed when the turn ends). */
+export const STATUS_REACTION_EMOJI = 'hourglass_flowing_sand'
+
 /** Cache lifetime of `GET /api/v4/posts/{id}` for decode/route validation. */
 const POST_CACHE_TTL_MS = 60_000
 /** Cache lifetime of `GET /api/v4/files/{id}/info`. */
@@ -206,45 +209,30 @@ export class MattermostBot extends Adapter {
   }
 
   /**
-   * Create the temporary "agent is working" message.  The message is posted directly (not through
-   * the session's reply tools) so it can be edited and removed without becoming part of the answer.
-   * @param {{ channelId?: string, parentId?: string, message?: string }} target
-   * @returns {Promise<string | null>} created post id, or null when the hint is unavailable.
+   * Status reaction on the question post while a turn runs: added at start, removed at end.
+   * Reactions leave no deleted-post tombstone in the channel, unlike a temporary progress post.
+   * @param {string} postId - the triggering post.
+   * @returns {Promise<boolean>} whether the request was accepted.
    */
-  async createProgressMessage({ channelId, parentId, message } = {}) {
-    if (typeof channelId !== 'string' || !channelId) return null
-    if (typeof message !== 'string' || !message.trim()) return null
-    const body = { channel_id: channelId, message }
-    if (typeof parentId === 'string' && parentId) body.root_id = parentId
-    try {
-      const post = await this.api.createPost(body)
-      return typeof post?.id === 'string' && post.id ? post.id : null
-    } catch (error) {
-      this.ctx.logger?.debug?.('[mattermost] progress message create failed: %s', error instanceof Error ? error.message : String(error))
-      return null
-    }
+  async addStatusReaction(postId) {
+    return await this.setStatusReaction(postId, true)
   }
 
-  /** Update one temporary progress message; returns false on failure. */
-  async patchProgressMessage(postId, message) {
-    if (typeof postId !== 'string' || !postId || typeof message !== 'string') return false
-    try {
-      await this.api.patchPost(postId, { message })
-      return true
-    } catch (error) {
-      this.ctx.logger?.debug?.('[mattermost] progress message update failed: %s', error instanceof Error ? error.message : String(error))
-      return false
-    }
+  /** Remove the status reaction from the question post. */
+  async removeStatusReaction(postId) {
+    return await this.setStatusReaction(postId, false)
   }
 
-  /** Remove one temporary progress message; returns false on failure. */
-  async deleteProgressMessage(postId) {
+  async setStatusReaction(postId, add) {
+    if (typeof this.selfId !== 'string' || !this.selfId) return false
     if (typeof postId !== 'string' || !postId) return false
+    const body = { userId: this.selfId, postId, emojiName: STATUS_REACTION_EMOJI }
     try {
-      await this.api.deletePost(postId)
+      if (add) await this.api.addReaction(body)
+      else await this.api.removeReaction(body)
       return true
     } catch (error) {
-      this.ctx.logger?.debug?.('[mattermost] progress message delete failed: %s', error instanceof Error ? error.message : String(error))
+      this.ctx.logger?.debug?.('[mattermost] status reaction %s failed: %s', add ? 'add' : 'remove', error instanceof Error ? error.message : String(error))
       return false
     }
   }
