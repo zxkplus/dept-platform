@@ -15,7 +15,7 @@
 2. **机器人注册走 `ctx.imConnector.registerPlatform`**：通过 `@deepseek-ai/dsh-im-connector` 注册 `mattermost` 平台；Connector 负责 bot 记录、secret 凭证存储、Satori 实例生命周期和准入规则（`im-connector:<bot id>`）。PoC 不自行写 profile 行凭证，也不自行维护准入规则。
 3. **线程=会话由独立的路由插件负责，不在适配器里写会话映射**：适配器只产出 `InboundMessage.thread = { id: root_id || post.id, root: root_id || post.id }`；路由插件监听 `im/message`，以 `im:thread:<chatKey>:<threadRoot>` 为 key 调用 `ctx.im.sessions.ensure`，再 `deliver`，并在绑定中写入 `thread: threadRoot` 限制会话只能在该线程发布。
 4. **PoC 采用“每个顶层被 @ 帖开启一个线程，帖子与线程共用一个会话”**：顶层主时间线的 `@bot` 帖回复会带 `root_id = 该帖 id`，进入该帖的线程；线程内继续回复沿用同一线程和同一 DSH 会话。这不保留现有 bot“主时间线 @ 就回主时间线”的行为，是 PoC 的明确取舍。
-5. **回复使用 `output: 'none'` + `im_reply`/`im_send`/`im_send_file` 工具**，不做进度占位、原地 patch 或流式输出（第二阶段再做）。`im.tools.readOnly` 必须为 `false`，否则会连回复工具一起关闭。
+5. **回复使用 `output: 'none'` + `im_reply`/`im_send`/`im_send_file` 工具**；最终回答发出后由 adapter 以逐段 patch 做打字机式显示（不是模型实时 token 流）。运行期间由 router 发一条临时进度消息（`/posts` + `/posts/{id}/patch` + `DELETE`），展示工具/可见文本阶段，结束时删除；`im.tools.readOnly` 必须为 `false`，否则会连回复工具一起关闭。
 6. **只读边界**：hosted session 的 `restrict.allow` 只保留 `im_*` 收发/读取工具和自研只读 `kb_search`/`kb_read`/`read_inbound_file`；不挂 bash、write、edit、shell、Python 沙箱。`read_inbound_file` 只读取当前会话绑定 chat 在 `<cwd>/.dsh/im/<sha256(chatKey)[:8]>/` 下的 UTF-8 文本附件（F2/R4，范围与限制见 §4.6）。发送侧的媒体路径由路由插件的 `im/before-send` 守卫限制在 `outbox/` 下，防止 `im_send_file`/Markdown 图片把任意可读文件或内网 URL 发出去。
 7. **会话恢复**依赖 `$DSH_HOME` 下的 `im_sessions` 存储域（`dsh-im` 自带）和 Session 持久化：线程到会话的键是确定性的，不需要额外数据库；重启后同线程消息重新 `ensure` 到同一 key，未完成 delivery 由 `dsh-im` 恢复。
 
@@ -176,7 +176,7 @@ interface Prepared<D> { draft: D; resolved: ReadonlyMap<ResourceRef, ResolvedRes
 
 ### 2.2 Out of scope（第二阶段及以后）
 
-- 进度占位帖、流式 patch、typing indicator（适配器可后续实现 `editPayload`/`deletePart`/输出渲染器）。
+- 最终答案的流式 patch（临时进度消息、typing、原生 `user_typing` 已由 router 实现；适配器仍可后续实现 `editPayload`/`deletePart`/输出渲染器）。
 - 会话级 `/new`、`/clear` 重置（现有 `session-commands` 的语义会按 chat 重置 home 会话，对多线程会话不安全；默认 `resettable: ['dispatcher']` 不包含 router owner，因此不会误重置，但也意味着 `/new` 对 router 会话不做任何事；见 §7 风险）。
 - 主时间线直接回复（不建线程）、DM、多频道、多 bot、多 Mattermost 服务器。
 - 历史消息补拉/断线补投、线程历史附件自动收集、`getMessageList`/`members`。
@@ -890,7 +890,7 @@ DSH_HOME=/home/industai/.dsh-mm-poc dsh --profile mattermost-poc
 | 阶段 | 内容 |
 |---|---|
 | P1（本 PoC） | 单群、线程会话（每线程一个 session）、只读 KB/工具、文本+图片/文件回复、基础会话恢复；`getMessage`；内部资源路由 |
-| P2 | 进度占位 + `editPayload`（`PUT /posts/{id}/patch`）+ typing + 输出渲染器（`ctx.im.outputs`）；线程级 `/new`；`getMessageList`/`members`；线程历史附件收集；断线 backfill |
+| P2 | 最终答案词级流式（临时进度消息、`/posts/{id}/patch`、typing 已实现）；输出渲染器（`ctx.im.outputs`）；线程级 `/new`；`getMessageList`/`members`；线程历史附件收集；断线 backfill |
 | P3 | 多频道/多 bot/多服务器、DM、交互控件/回调、reactions、用户身份/权限（按 Mattermost 角色或 roster）、附件文本抽取（复用 `chat_files.py` 的 PPTX/PDF/DOCX/XLSX 思路，转成 DSH 工具） |
 | P4 | 迁移现有 Super-agent 的只读代码/设备工具、Python 沙箱、个人化回答、审计与可观测性；拆成上游风格三个包（adapter / connector-mattermost / bundle）并补 README、locale、icon |
 | 上游反馈 | `im/message` 与线程路由的通用 session-per-thread 策略、`session-commands` 的线程级 reset 语义、`im_send_file` 路径沙箱、`im-connector` 暴露 `store` 选项 |
@@ -902,6 +902,6 @@ DSH_HOME=/home/industai/.dsh-mm-poc dsh --profile mattermost-poc
 1. **平台适配器精确接口/注册方式**：实现 `Adapter`（`modes`、`modeOrder`、`upload`、`resourceScope`、`sendPayload`、`classify`，可选 `getMessage`）的默认导出 Bot 类；通过 `ctx.imConnector.registerPlatform({ id:'mattermost', options, adapter, satoriId, adapterConfig, check })` 注册；`satoriId = mattermost:<mattermost user id>`；bot token 作为 `secret` 存 Connector 凭证，`serverUrl` 放 bot options。WS 用 `ctx.http.ws(url, { headers: { Authorization: 'Bearer …' } })` + `WsClientBase`；REST 用 `ctx.http`。
 2. **线程 key 与主时间线 @**：`threadRoot = post.root_id || post.id`；适配器对**所有**帖子设置 `thread = { id: threadRoot, root: threadRoot }`；PoC 顶层 @ 也开启线程（回复 `root_id=post.id`），不回主时间线。
 3. **thread→session 映射归属与恢复**：归 **router 插件**（`mattermost-router`），key = `im:thread:<ImChatKey>:<threadRoot>`，binding 带 `thread=threadRoot`、`home=true`、`writable=true`；适配器不存映射；`dsh-im` 的 `im_sessions` 域 + Session 持久化负责恢复，`$DSH_HOME` 必须持久化且单进程。
-4. **进度帖/patch 流式**：PoC **不做**；`output: 'none'`，模型用 `im_reply`/`im_send`/`im_send_file` 发最终回复。适配器可预留/后续实现 `editPayload`/`deletePart`，但不在最小路径。
+4. **模型实时 token 流式**：PoC **不做**；`output: 'none'`，模型用 `im_reply`/`im_send`/`im_send_file` 发最终回复，adapter 只做发出后的逐段显示。临时进度消息由 router 直接 patch/delete；适配器仍可后续实现 `editPayload`/`deletePart`，但不在最小路径。
 5. **PoC 权限模型**：Connector `access.chats=[目标频道]`、`access.users=[]`（频道成员即可，可收紧为 user id 列表）、`writable=true`；路由只处理 `mattermost` 平台的 addressed 消息；只读工具 allow list；KB 工具仅访问带标记的 dept-kb；入站附件仅触发帖 `file_ids` 且内部路由校验文件属于该帖子/频道；出站附件仅 `outbox/` 下 `file:`（`im/before-send` 守卫）并限制大小/数量；忽略 self/`from_bot`/系统消息。
 6. **附件范围**：PoC 只取触发帖自身的 `file_ids`（`deliver(media:true)` 下载为 image/file blocks）；不自动拉取线程历史或频道历史附件；已存储的历史消息可用 `im_history`/`im_read` 看到标签并按需 `im_read_image`/`im_read_file`（若仍在存储/平台中），但不做历史附件自动汇总。

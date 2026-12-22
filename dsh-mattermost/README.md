@@ -63,11 +63,23 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
   `<at>` / `<emoji>` attributes (R1; raw HTML labels outside the username/emoji allow-list are dropped and the post mode
   additionally strips unsafe characters) and pre-parses raw string content as Markdown (R8). The persona prompt tells
   the model not to write Markdown links/images at all.
+- **Evidence footer and typing**: successful read-tool results for the current turn are collected per session
+  (`kb_search`/`kb_read` paths, `search_code`/`read_code` locations and commits, `deploy1_*` tool names/run ids and
+  `fetched_at`). `im/before-send` appends a plain-text `依据（可复查）` footer (paths/IDs only, no links) before the media
+  guard inspects the final content. `im/activity` start/end drives Mattermost's native typing event
+  (`POST /api/v4/users/{self_id}/typing`, refreshed every 2 s); it is best-effort and never blocks an answer.
+- **Visible progress**: a temporary message (`⏳ super-agent 正在输入…`) is created in the channel for a top-level
+  mention, or in the thread for a thread reply, and is patched while the turn runs with the current tool stage and
+  streamed visible assistant text (never `reasoning`). It is deleted at turn end; a failed delete falls back to a
+  short completion notice. In addition, long text replies are revealed with progressive edits after posting
+  (typewriter effect; files and short replies are immediate). This is a synthetic reveal, not live model-token streaming.
 - **Recovery**: adapter keeps no mapping; router key is deterministic and `dsh-im` persists `im_sessions` plus Session
   logs under `$DSH_HOME`. Keep `$DSH_HOME` on persistent storage and use one process per home.
-- **Not in this PoC**: progress placeholder / patch edits / typing indicator, `/new`/`/clear` thread reset, channel
-  timeline replies, history backfill, thread/channel history attachments, buttons/selects/reactions, multi-channel and
-  multi-bot, `members`, `getMessageList`, edit/delete. See design §2.2.
+- **Not in this PoC**: live token-streamed final answers (the post is created and then revealed by edits), `/new`/`/clear`
+  thread reset, channel timeline replies, history
+  backfill, thread/channel history attachments, buttons/selects/reactions, multi-channel and multi-bot, `members`,
+  `getMessageList`, edit/delete of ordinary messages. Native typing is supported; a narrow responsive Mattermost
+  client may hide it, but the temporary progress message remains visible. See design §2.2.
 
 ## Package layout
 
@@ -80,7 +92,10 @@ dsh-mattermost/
   src/
     index.js                   # default export MattermostBot (Adapter)
     connector.js               # registers platform `mattermost` with ctx.imConnector + check()
-    router.js                  # im/message thread router + im/before-send media guard
+    router.js                  # im/message thread router + im/before-send media guard + turn hooks
+    typing.js                  # native Mattermost typing lifecycle per hosted session
+    progress.js                # temporary editable progress message with tool/text status
+    evidence.js                # read-tool evidence collection + automatic citation footer
     kb-tools.js                # kb_search / kb_read + read_inbound_file (.dsh/im text reader)
     tools/                     # mc-business-tools plugin (t13/t14)
       index.js                 # apply: identity tracker + code/python/attachment tools
@@ -328,6 +343,7 @@ changing the skill or preset files.
    - `appId`: the Mattermost bot user id from step 1
    - `secret`: the Mattermost bot token (stored in the credential store `im-connector/<bot id>`; not in YAML)
    - `options`: `{ "serverUrl": "http://127.0.0.1:8065" }` (optional `maxUploadBytes`, `requestTimeoutMs`,
+     `typewriter` (default `true`),
      `outboxDir`; default `outboxDir` is `DSH_MATTERMOST_OUTBOX` or `$DSH_MATTERMOST_CWD/outbox`)
    - `access`: `{ "chats": ["<test channel id>"], "users": [], "writable": true }` — leave `dispatch` empty; the
      router plugin creates per-thread sessions. `users: []` admits any member of that channel; set Mattermost user ids
@@ -361,11 +377,18 @@ The suite uses `node:test` and needs no network or Mattermost instance:
 - `test/send.test.js` — `sendPayload` bodies (`channel_id` / `root_id` / `file_ids`), thread resolution order
   (explicit thread > matching referrer > quote), invalid/over-limit refusals, `PlatformError` classification for
   401/403/404/413/429/5xx/network, upload source and size policy, multipart API upload, internal attachment route
-  authorization, WebSocket `posted` decoding, `getMessage`, identity mismatch.
+  authorization, WebSocket `posted` decoding, `getMessage`, identity mismatch, best-effort typing API, progress
+  message API and progressive text reveal.
 - `test/router.test.js` — deterministic thread keys, `ensure`/`deliver` arguments, ignore rules, error propagation,
   media guard (outbox allow, http link/image drop, outside file drop, symlink escape drop, data size limit, satori drop),
   `<at>`/`<emoji>` label smuggling and raw string Markdown pre-check (R1/R8), fail-closed behavior, plugin listener
-  registration, default read-only tool allow list (includes `read_inbound_file`; no bash/write/edit/generic read).
+  registration, default read-only tool allow list (includes `read_inbound_file`; no bash/write/edit/generic read),
+  evidence-footer integration with the media guard.
+- `test/evidence.test.js` — KB/code/deploy_1 result normalization, commit linking, dedupe/cap, turn reset, and the
+  automatic footer only on text publications.
+- `test/typing.test.js` — native typing refresh/stop, thread scoping, and best-effort behavior.
+- `test/progress.test.js` — progress message create/update/delete, thread scoping, visible-text sanitization and
+  reasoning exclusion.
 - `test/kb.test.js` — marker validation, personal KB refusal, search scope/ranking, skipped index/log/governance files,
   `people/`/`drafts/` refusal, traversal/symlink/64 KiB limits, tool registration and execution, fail-closed start;
   `read_inbound_file` absolute/cwd-relative/root-relative reads, chat-directory scoping (other chat directories
@@ -464,7 +487,11 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
    The persona prompt instructs the model to cite KB paths as plain text and never write Markdown links/images; if a
    model ignores this, the whole publication is dropped (the tool result reports `failed/dropped`).
    `<at>`/`<emoji>` labels are allow-listed (R1) and raw string content is pre-parsed as Markdown (R8).
-4. **No progress/streaming/typing**: `output: none`; users see only the final `im_reply`/`im_send`/`im_send_file` post.
+4. **Progress and a typewriter reveal, but no live token stream**: `output: none`; the final answer is one
+   `im_reply`/`im_send`/`im_send_file` post. While the turn runs, a temporary progress message shows tool/text
+   activity and is deleted at turn end; the native Mattermost typing indicator is also shown. Long text answers are
+   posted and then revealed with progressive edits, not streamed token-by-token while the model generates. Narrow
+   responsive clients may hide the native indicator, but the progress message is still visible.
 5. **Top-level @ goes to a thread**, not the channel timeline; threads require `@bot` on each message (`addressed` is
    mention-based, `@all`/`@channel` are not treated as addressing).
 6. **No backfill**: Mattermost does not replay missed `posted` events after disconnect; messages posted while DSH is

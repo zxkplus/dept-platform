@@ -8,6 +8,7 @@ import {
   apply, Config as RouterConfig, createMessageHandler, createSendGuard, DEFAULT_TOOL_ALLOW, threadTargetOf,
   triggerHeader,
 } from '../src/router.js'
+import { EvidenceStore } from '../src/evidence.js'
 import { pathToFileURL } from 'node:url'
 
 const baseConfig = {
@@ -288,5 +289,30 @@ test('apply registers the router and guard and creates the outbox directory', (t
   apply(ctx, { ...baseConfig, outboxDir: outbox })
   assert.ok(listeners.has('im/message'))
   assert.ok(listeners.has('im/before-send'))
+  assert.ok(listeners.has('im/activity'))
+  assert.ok(listeners.has('tools/result'))
   assert.equal(fs.existsSync(outbox), true)
+})
+
+test('the send guard appends current-turn evidence before inspecting the final content', async (t) => {
+  const { dir } = tempOutbox(t)
+  const evidence = new EvidenceStore()
+  evidence.begin('im-1')
+  evidence.addToolResult({
+    name: 'kb_read',
+    arguments: { path: 'wiki/a.md' },
+    agent: { session: { id: 'im-1' } },
+  }, { isError: false, value: { path: 'wiki/a.md', text: 'body' } })
+  const outgoing = {
+    chat: 'mattermost:bot-id|chan-1',
+    content: [h.text('结论')],
+    options: { session: 'im-1' },
+    original: [h.text('结论')],
+  }
+  let nextCalls = 0
+  await createSendGuard({ ...baseConfig, outboxDir: dir }, { evidence })(outgoing, async () => { nextCalls++ })
+  assert.equal(outgoing.drop, undefined)
+  assert.equal(nextCalls, 1)
+  assert.match(outgoing.content.at(-1).attrs.content, /依据（可复查）/)
+  assert.match(outgoing.content.at(-1).attrs.content, /wiki\/a\.md/)
 })

@@ -114,6 +114,24 @@ export class MattermostApi {
     return this.jsonRequest('GET', '/api/v4/users/me', { signal })
   }
 
+  /**
+   * `POST /api/v4/users/{userId}/typing` — publish a Mattermost "is typing…" event.
+   * The endpoint returns an empty body; callers treat failures as best-effort hints.
+   * @param {string} userId - bot user id.
+   * @param {{ channel_id: string, parent_id?: string }} body
+   * @param {AbortSignal} [signal]
+   */
+  async sendTyping(userId, body, signal) {
+    if (typeof userId !== 'string' || !userId) {
+      throw new Error('Mattermost typing requires a user id')
+    }
+    await this.rawRequest('POST', `/api/v4/users/${seg(userId)}/typing`, {
+      json: body,
+      signal,
+      timeoutMs: Math.max(this.timeoutMs, 10_000),
+    })
+  }
+
   /** `GET /api/v4/posts/{postId}`. */
   getPost(postId, signal) {
     return this.jsonRequest('GET', `/api/v4/posts/${seg(postId)}`, { signal })
@@ -143,6 +161,35 @@ export class MattermostApi {
       throw new Error('Mattermost createPost returned no post id')
     }
     return post
+  }
+
+  /**
+   * `PUT /api/v4/posts/{postId}/patch` — update a post's message.  Used by the temporary progress
+   * message; callers treat failures as best-effort.
+   * @param {string} postId
+   * @param {{ message: string }} body
+   * @param {AbortSignal} [signal]
+   */
+  async patchPost(postId, body, signal) {
+    if (typeof postId !== 'string' || !postId) throw new Error('Mattermost patch requires a post id')
+    await this.jsonRequest('PUT', `/api/v4/posts/${seg(postId)}/patch`, {
+      json: body,
+      signal,
+      timeoutMs: Math.max(this.timeoutMs, 20_000),
+    })
+  }
+
+  /**
+   * `DELETE /api/v4/posts/{postId}` — remove a post.  Used to clean up a temporary progress message.
+   * @param {string} postId
+   * @param {AbortSignal} [signal]
+   */
+  async deletePost(postId, signal) {
+    if (typeof postId !== 'string' || !postId) throw new Error('Mattermost delete requires a post id')
+    await this.rawRequest('DELETE', `/api/v4/posts/${seg(postId)}`, {
+      signal,
+      timeoutMs: Math.max(this.timeoutMs, 20_000),
+    })
   }
 
   /**

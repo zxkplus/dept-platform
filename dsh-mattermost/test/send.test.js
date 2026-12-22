@@ -52,7 +52,7 @@ function jsonResponse(body, status = 200, headers = {}) {
   })
 }
 
-function makeBot(handler = () => jsonResponse({ id: 'post-1', create_at: 1234 })) {
+function makeBot(handler = () => jsonResponse({ id: 'post-1', create_at: 1234 }), overrides = {}) {
   const ctx = makeCtx(handler)
   const bot = new MattermostBot(ctx, {
     appId: 'bot-id',
@@ -61,7 +61,9 @@ function makeBot(handler = () => jsonResponse({ id: 'post-1', create_at: 1234 })
     maxUploadBytes: 8,
     maxFilesPerPost: 2,
     requestTimeoutMs: 1000,
+    typewriter: false,
     ws: { retryTimes: 1, retryInterval: 10, retryLazy: 10 },
+    ...overrides,
   })
   bot.selfId = 'bot-id'
   bot.botUsername = 'super-agent'
@@ -99,6 +101,56 @@ test('sendPayload posts to /api/v4/posts with channel_id, root_id and file_ids',
     postId: 'post-1',
     threadRootId: 'root-1',
   })
+})
+
+test('sendTyping posts to the bot typing endpoint and is best effort', async () => {
+  const { ctx, bot } = makeBot(() => jsonResponse({ status: 'OK' }))
+  const ok = await bot.sendTyping({ channelId: 'chan-1', parentId: 'root-1' })
+  assert.equal(ok, true)
+  assert.equal(ctx.calls.length, 1)
+  assert.equal(ctx.calls[0].url, 'http://mm.example/api/v4/users/bot-id/typing')
+  assert.equal(ctx.calls[0].config.method, 'POST')
+  assert.deepEqual(JSON.parse(ctx.calls[0].config.data), { channel_id: 'chan-1', parent_id: 'root-1' })
+
+  const failed = makeBot(() => jsonResponse({ id: 'forbidden' }, 403))
+  assert.equal(await failed.bot.sendTyping({ channelId: 'chan-1' }), false)
+})
+
+test('progress messages create, patch and delete through the Mattermost API', async () => {
+  let deleted = false
+  const { ctx, bot } = makeBot((url, config) => {
+    if (config.method === 'DELETE') {
+      deleted = true
+      return new Response('', { status: 200 })
+    }
+    return jsonResponse({ id: 'post-1', message: 'progress', create_at: 1 })
+  })
+  assert.equal(await bot.createProgressMessage({ channelId: 'chan-1', parentId: 'root-1', message: 'progress' }), 'post-1')
+  assert.equal(ctx.calls[0].url, 'http://mm.example/api/v4/posts')
+  assert.deepEqual(JSON.parse(ctx.calls[0].config.data), {
+    channel_id: 'chan-1',
+    message: 'progress',
+    root_id: 'root-1',
+  })
+  assert.equal(await bot.patchProgressMessage('post-1', 'updated'), true)
+  assert.equal(ctx.calls[1].url, 'http://mm.example/api/v4/posts/post-1/patch')
+  assert.equal(ctx.calls[1].config.method, 'PUT')
+  assert.deepEqual(JSON.parse(ctx.calls[1].config.data), { message: 'updated' })
+  assert.equal(await bot.deleteProgressMessage('post-1'), true)
+  assert.equal(deleted, true)
+  assert.equal(ctx.calls[2].url, 'http://mm.example/api/v4/posts/post-1')
+})
+
+test('long text replies are revealed progressively', async () => {
+  const text = '甲'.repeat(160)
+  const { ctx, bot } = makeBot(undefined, { typewriter: true })
+  await bot.sendPayload({ kind: 'post', message: text }, target(), sendCtx())
+  const first = JSON.parse(ctx.calls[0].config.data)
+  assert.equal(first.message.length, Math.ceil(text.length / 6))
+  await new Promise((resolve) => setTimeout(resolve, 850))
+  const patches = ctx.calls.filter((call) => call.url.endsWith('/patch'))
+  assert.equal(patches.length, 5)
+  assert.equal(JSON.parse(patches.at(-1).config.data).message, text)
 })
 
 test('thread placement falls back to a matching referrer and then quote', async () => {

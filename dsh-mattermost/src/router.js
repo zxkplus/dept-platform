@@ -20,6 +20,13 @@
  *   configured inline limit;
  * - everything else sets `outgoing.drop` (never throws: `dsh-im` treats a throwing listener as "send as is").
  * - The guard is fail-closed: an internal error also sets `drop`.
+ *
+ * Evidence and typing (`tools/result` and `im/activity`):
+ * - successful read-tool results for the current hosted turn are collected per session;
+ * - on `im/activity` start the evidence bucket is reset and a native Mattermost typing indicator is
+ *   refreshed every two seconds; on end both are stopped/cleared;
+ * - `im/before-send` appends the current turn's "依据（可复查）" footer to text publications before the
+ *   media guard inspects the final content.
  */
 
 import fs from 'node:fs'
@@ -28,6 +35,9 @@ import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 import { fromMarkdown } from '@deepseek-ai/cordis-plugin-im-markdown'
 import { isAllowedEmojiName, isAllowedMentionLabel } from './adapter/modes/render.js'
+import { appendEvidence, EvidenceStore } from './evidence.js'
+import { ProgressMessages } from './progress.js'
+import { TypingIndicators } from './typing.js'
 
 /** Default tool restriction of the hosted session (IM + read-only KB/code + sandbox/attachment tools; t13). */
 export const DEFAULT_TOOL_ALLOW = [
@@ -306,11 +316,14 @@ export async function findDisallowedReference(content, options) {
 }
 
 /**
- * Create the `im/before-send` waterfall listener. It only sets `outgoing.drop`; it never throws.
+ * Create the `im/before-send` waterfall listener. It appends the current turn's evidence footer,
+ * then runs the media guard and only sets `outgoing.drop`; it never throws.
  * @param {object} config - resolved router config (`outboxDir`, `maxInlineBytes`).
+ * @param {{ evidence?: EvidenceStore, logger?: object }} [options] - evidence store and optional logger.
  */
-export function createSendGuard(config) {
+export function createSendGuard(config, options = {}) {
   const outboxDir = path.resolve(config.outboxDir)
+  const { evidence, logger } = options
   let outboxRealPromise
   const outboxReal = async () => {
     if (outboxRealPromise === undefined) {
@@ -319,6 +332,13 @@ export function createSendGuard(config) {
     return await outboxRealPromise
   }
   return async function guard(outgoing, next) {
+    if (evidence) {
+      try {
+        appendEvidence(outgoing, evidence)
+      } catch (error) {
+        logger?.warn?.('[mattermost-router] could not append evidence: %s', error instanceof Error ? error.message : String(error))
+      }
+    }
     try {
       const real = await outboxReal()
       const reason = await findDisallowedReference(outgoing.content, {
@@ -345,6 +365,32 @@ export function apply(ctx, config) {
   } catch (error) {
     ctx.logger?.warn('[mattermost-router] cannot create outboxDir %s: %s', config.outboxDir, error instanceof Error ? error.message : String(error))
   }
+  const evidence = new EvidenceStore()
+  const typing = new TypingIndicators(ctx)
+  const progress = new ProgressMessages(ctx)
   ctx.on('im/message', createMessageHandler(config, ctx.im))
-  ctx.on('im/before-send', createSendGuard(config))
+  ctx.on('tools/result', (exec, result) => evidence.addToolResult(exec, result))
+  ctx.on('im/activity', (activity, change) => {
+    if (activity?.session?.owner !== 'mattermost-router') return
+    const sessionId = activity.session.sessionId
+    if (change === 'start') {
+      evidence.begin(sessionId)
+      typing.start(activity)
+      progress.start(activity)
+    } else if (change === 'end') {
+      typing.stop(sessionId)
+      progress.end(activity)
+      evidence.end(sessionId)
+    } else {
+      progress.update(activity)
+    }
+  })
+  ctx.on('im/before-send', createSendGuard(config, { evidence, logger: ctx.logger }))
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      typing.dispose()
+      progress.dispose()
+      evidence.dispose()
+    }, 'mattermost-router: typing and evidence cleanup')
+  }
 }

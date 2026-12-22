@@ -56,6 +56,9 @@ export const Config = z.object({
   /** REST timeout (ms). */
   requestTimeoutMs: z.natural().min(1).default(DEFAULT_REQUEST_TIMEOUT_MS)
     .description('Mattermost REST 请求超时（毫秒）。'),
+  /** Progressive reveal of longer text replies (final answers still arrive through the normal send tool). */
+  typewriter: z.boolean().default(true)
+    .description('对较长的文本回复做逐段编辑，产生打字机效果；文件消息和短消息不处理。'),
   /** WebSocket reconnect policy, shared with im-core's WsClientBase. */
   ws: WsClientConfig,
 }).description('Mattermost 平台适配器设置')

@@ -90,6 +90,43 @@ export class MattermostBot extends Adapter {
     ctx.plugin(MattermostWsClient, this)
   }
 
+  /**
+   * Reveal one long text post progressively.  The post already exists (and is quoted/threaded like
+   * any other publication); this only edits its message until the full content is visible.  A
+   * failed edit falls back to one final full-content patch and never throws into the tool result.
+   */
+  scheduleTypewriter(postId, fullText, signal) {
+    const total = fullText.length
+    const steps = Math.max(6, Math.min(18, Math.ceil(total / 80)))
+    const intervalMs = 120
+    let step = 1
+    let timer
+    const tick = async () => {
+      timer = undefined
+      if (signal?.aborted) return
+      step += 1
+      const text = step >= steps ? fullText : fullText.slice(0, Math.ceil(total * step / steps))
+      try {
+        await this.api.patchPost(postId, { message: text })
+      } catch (error) {
+        this.ctx.logger?.debug?.('[mattermost] typewriter update failed: %s', error instanceof Error ? error.message : String(error))
+        if (text !== fullText) {
+          try {
+            await this.api.patchPost(postId, { message: fullText })
+          } catch {
+            // The answer tool already reported the post as published; keep the failure best-effort.
+          }
+        }
+        return
+      }
+      if (step >= steps) return
+      timer = setTimeout(tick, intervalMs)
+      timer.unref?.()
+    }
+    timer = setTimeout(tick, intervalMs)
+    timer.unref?.()
+  }
+
   /** The single `post` mode, built lazily so a bot that never sends needs no mode. */
   get modes() {
     if (this._modes === undefined) {
@@ -149,6 +186,70 @@ export class MattermostBot extends Adapter {
   }
 
   /**
+   * Publish a Mattermost typing event for the bot itself.  This is a best-effort UX hint: a
+   * missing identity, a lost permission or a transport error must never affect the answer.
+   * @param {{ channelId?: string, parentId?: string }} target
+   * @returns {Promise<boolean>} whether the request was accepted.
+   */
+  async sendTyping({ channelId, parentId } = {}) {
+    if (typeof this.selfId !== 'string' || !this.selfId) return false
+    if (typeof channelId !== 'string' || !channelId) return false
+    const body = { channel_id: channelId }
+    if (typeof parentId === 'string' && parentId) body.parent_id = parentId
+    try {
+      await this.api.sendTyping(this.selfId, body)
+      return true
+    } catch (error) {
+      this.ctx.logger?.debug?.('[mattermost] typing indicator failed: %s', error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
+
+  /**
+   * Create the temporary "agent is working" message.  The message is posted directly (not through
+   * the session's reply tools) so it can be edited and removed without becoming part of the answer.
+   * @param {{ channelId?: string, parentId?: string, message?: string }} target
+   * @returns {Promise<string | null>} created post id, or null when the hint is unavailable.
+   */
+  async createProgressMessage({ channelId, parentId, message } = {}) {
+    if (typeof channelId !== 'string' || !channelId) return null
+    if (typeof message !== 'string' || !message.trim()) return null
+    const body = { channel_id: channelId, message }
+    if (typeof parentId === 'string' && parentId) body.root_id = parentId
+    try {
+      const post = await this.api.createPost(body)
+      return typeof post?.id === 'string' && post.id ? post.id : null
+    } catch (error) {
+      this.ctx.logger?.debug?.('[mattermost] progress message create failed: %s', error instanceof Error ? error.message : String(error))
+      return null
+    }
+  }
+
+  /** Update one temporary progress message; returns false on failure. */
+  async patchProgressMessage(postId, message) {
+    if (typeof postId !== 'string' || !postId || typeof message !== 'string') return false
+    try {
+      await this.api.patchPost(postId, { message })
+      return true
+    } catch (error) {
+      this.ctx.logger?.debug?.('[mattermost] progress message update failed: %s', error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
+
+  /** Remove one temporary progress message; returns false on failure. */
+  async deleteProgressMessage(postId) {
+    if (typeof postId !== 'string' || !postId) return false
+    try {
+      await this.api.deletePost(postId)
+      return true
+    } catch (error) {
+      this.ctx.logger?.debug?.('[mattermost] progress message delete failed: %s', error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
+
+  /**
    * Publish one serialized `post` payload.
    *
    * Thread placement: explicit `target.thread` string > matching `Target.referrer` > `ctx.quote` fallback
@@ -181,11 +282,15 @@ export class MattermostBot extends Adapter {
       throw new PlatformError('invalid', `${this.id}: target chat id is missing`, { published: 'no' })
     }
     const rootId = resolveRootId(this, target, ctx)
-    const body = { channel_id: channelId, message }
+    const typewriter = this.config.typewriter !== false && fileIds.length === 0 && message.length >= 80
+    const steps = Math.max(6, Math.min(18, Math.ceil(message.length / 80)))
+    const initialText = typewriter ? message.slice(0, Math.ceil(message.length / steps)) : message
+    const body = { channel_id: channelId, message: initialText }
     if (rootId !== undefined) body.root_id = rootId
     if (fileIds.length > 0) body.file_ids = fileIds
 
     const post = await this.api.createPost(body, ctx.options?.signal)
+    if (typewriter && post.id) this.scheduleTypewriter(post.id, message, ctx.options?.signal)
     const threadRootId = rootId ?? post.id
     /** @type {import('@deepseek-ai/cordis-plugin-im-core').SentPart} */
     const part = {
