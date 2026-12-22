@@ -191,7 +191,16 @@ export function registerDeviceTools(ctx, { bridge, tracker, writeUsers, timeouts
 
   registerRead({
     name: 'deploy1_get_run',
-    description: '只读：按 run_id 读取 deploy_1 的一次历史检测运行摘要（状态、步骤、起止时间、错误、结果/日志数）；search_items 含逐帧搜索候选的帧号、角度、匹配分、qualified、逐帧测量值与失败原因，以及失败算法节点的工具名和原因；可附最后若干条日志。遇到“N / M 帧有效”时先看这些逐帧字段，不要从数量猜是哪一帧。',
+    description: '只读：按 run_id 读取 deploy_1 的一次历史检测运行摘要（状态、步骤、起止时间、错误、结果/日志数）。'
+      + '运行失败时先看 diagnosis：primary 为根因诊断，rootCauses 为全部根因，chain 按根因→下游顺序排列，'
+      + 'invalidFrames 列出无效帧，evidence 汇总 run/item/frame/tool/job/capture/trace 等证据 ID；'
+      + '每条诊断含 code、message、stage、severity、itemID、outputID、frameIndex、captureID、jobID、traceID、'
+      + 'toolID、toolName、toolKind、targetID、rootCause、details。'
+      + '旧运行没有 diagnostics 时不返回 diagnosis，此时应说明诊断缺口，不要从 search_items 或 algorithm_failures 推断根因；'
+      + 'search_items 仍含逐帧搜索候选的帧号、角度、匹配分、qualified、逐帧测量值与失败原因，以及失败算法节点的工具名和原因。'
+      + '匹配分和 qualified 只表示搜索定位是否合格，不等于测量有效；'
+      + '遇到“N / M 帧有效”时先用 diagnosis.invalidFrames（旧运行用 search_items 的 candidates）定位帧，不要从有效帧数量猜是哪一帧；'
+      + '可附最后若干条日志。',
     parameters: {
       run_id: { type: 'string', required: true, description: 'Run id.' },
       tail_logs: { type: 'integer', description: 'Number of trailing log lines (0-50, default 0).' },

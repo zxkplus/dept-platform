@@ -249,9 +249,15 @@ rather than removing the tool (so `restrict.allow` never references an unknown t
   `deploy1_get_gantt_data`, `deploy1_get_model`, `deploy1_read_model` reuse `bot/device_access.py` (fixed SSH commands,
   HTTP timeout 20/30 s,
   model/run id and argument validation, JSON Pointer reads). No actor is required for reads; `DEPLOY1_HOST` unset
-  returns `unavailable`. `deploy1_get_run` also exposes per-frame search candidates (score/qualified, measured
-  value/reason) and failed algorithm tool observations, so an "N / M frames valid" failure can be attributed to a
-  specific frame and tool instead of inferred from the count.
+  returns `unavailable`. `deploy1_get_run` projects the run JSON's `diagnostics[]` into a `diagnosis` object:
+  `primary`/`rootCauses` (root-cause diagnostics), `chain` in root-cause → downstream order, `invalidFrames`, and
+  `evidence` IDs (run/item/frame/tool/job/capture/trace, tool names/kinds, output/target IDs); each entry keeps the
+  Diagnostic fields (`code`, `message`, `stage`, `severity`, `itemID`, `outputID`, `frameIndex`, `captureID`,
+  `jobID`, `traceID`, `toolID`, `toolName`, `toolKind`, `targetID`, `rootCause`, bounded `details`). It also keeps
+  `search_items` per-frame search candidates (score/qualified, measured value/reason) and failed algorithm tool
+  observations. Runs without `diagnostics` omit `diagnosis`; the production persona then requires stating the
+  diagnosis gap and never inferring a root cause or frame number from matching scores, `qualified`, `search_items`,
+  or the "N / M frames valid" count.
   `deploy1_get_gantt_data` returns compact per-call timing rows (`label/kind`, `ss/se/cl/tm/sv`, submit/compute/archive
   milliseconds) from `DeviceAccess.get_gantt_data`; it is for the fixed software→algorithm Gantt and avoids sending
   the full 600-line-plus run log through the model.

@@ -269,6 +269,203 @@ def _search_algorithm_failures(logs: Any) -> dict[str, list[dict[str, Any]]]:
     return result
 
 
+DIAGNOSTIC_FIELDS = (
+    "code",
+    "message",
+    "stage",
+    "severity",
+    "itemID",
+    "outputID",
+    "frameIndex",
+    "captureID",
+    "jobID",
+    "traceID",
+    "toolID",
+    "toolName",
+    "toolKind",
+    "targetID",
+)
+MAX_DIAGNOSTICS = 60
+MAX_DIAGNOSTIC_MESSAGE = 500
+MAX_DIAGNOSTIC_TEXT = 160
+MAX_DIAGNOSTIC_DETAIL_KEYS = 16
+MAX_DIAGNOSTIC_DETAIL_CHARS = 200
+
+
+def _bounded_text(value: Any, limit: int) -> str:
+    text = value if isinstance(value, str) else str(value)
+    if len(text) > limit:
+        return text[:limit] + "…"
+    return text
+
+
+def _frame_index(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("-").isdigit():
+            return int(text)
+    return None
+
+
+def _root_cause_flag(value: Any) -> bool:
+    """Read the backend's explicit rootCause marker; never infer it from order."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "root", "root_cause", "rootcause"}
+    return False
+
+
+def _diagnostic_details(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    details: dict[str, Any] = {}
+    for key, item in value.items():
+        if len(details) >= MAX_DIAGNOSTIC_DETAIL_KEYS:
+            break
+        if item is None:
+            continue
+        if isinstance(item, bool) or isinstance(item, (int, float)):
+            details[str(key)] = item
+        elif isinstance(item, str):
+            details[str(key)] = _bounded_text(item, MAX_DIAGNOSTIC_DETAIL_CHARS)
+    return details
+
+
+def _diagnostic_summary(value: Any) -> dict[str, Any] | None:
+    """Project one backend Diagnostic into a bounded, agent-readable shape."""
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, Any] = {}
+    for field in DIAGNOSTIC_FIELDS:
+        if field not in value:
+            continue
+        item = value[field]
+        if item is None:
+            continue
+        if field == "frameIndex":
+            frame_index = _frame_index(item)
+            if frame_index is not None:
+                result[field] = frame_index
+        elif isinstance(item, (bool, int, float)):
+            result[field] = item
+        elif isinstance(item, str) and item:
+            limit = (
+                MAX_DIAGNOSTIC_MESSAGE
+                if field == "message"
+                else MAX_DIAGNOSTIC_TEXT
+            )
+            result[field] = _bounded_text(item, limit)
+    details = _diagnostic_details(value.get("details"))
+    if not result and not details:
+        return None
+    result["rootCause"] = _root_cause_flag(value.get("rootCause"))
+    if details:
+        result["details"] = details
+    return result
+
+
+def _unique_values(values: Any) -> list[Any]:
+    seen: set[tuple[str, Any]] = set()
+    result: list[Any] = []
+    for value in values:
+        if value is None or value == "":
+            continue
+        marker = (type(value).__name__, value)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        result.append(value)
+    return result
+
+
+def diagnosis_summary(diagnostics: Any, run_id: Any) -> dict[str, Any] | None:
+    """Summarize Run.diagnostics into primary/rootCauses/chain/invalidFrames/evidence.
+
+    Only runs whose JSON contains non-empty ``diagnostics`` get a projection.  A run
+    without it (all runs recorded before the diagnostics contract, or runs with an
+    empty/invalid list) returns ``None`` so callers fall back to the existing
+    ``search_items`` / ``algorithm_failures`` fields and never invent a root cause.
+    """
+    if not isinstance(diagnostics, list):
+        return None
+    records = [
+        projected
+        for projected in (
+            _diagnostic_summary(value) for value in diagnostics
+        )
+        if projected is not None
+    ]
+    if not records:
+        return None
+    # Chain order is root cause -> downstream.  Within each group keep the
+    # backend's own order so multiple items/frames stay deterministic.
+    ordered = [item for item in records if item["rootCause"]] + [
+        item for item in records if not item["rootCause"]
+    ]
+    truncated = len(ordered) > MAX_DIAGNOSTICS
+    chain = ordered[:MAX_DIAGNOSTICS]
+    root_causes = [item for item in chain if item["rootCause"]]
+
+    invalid_frames: list[dict[str, Any]] = []
+    frames_by_key: dict[tuple[Any, int, Any], dict[str, Any]] = {}
+    for item in chain:
+        frame_index = item.get("frameIndex")
+        if frame_index is None:
+            continue
+        key = (item.get("itemID"), frame_index, item.get("captureID"))
+        entry = frames_by_key.get(key)
+        if entry is None:
+            entry = {"frameIndex": frame_index}
+            if item.get("itemID") is not None:
+                entry["itemID"] = item["itemID"]
+            if item.get("captureID") is not None:
+                entry["captureID"] = item["captureID"]
+            entry["rootCause"] = False
+            entry["codes"] = []
+            frames_by_key[key] = entry
+            invalid_frames.append(entry)
+        code = item.get("code")
+        if code and code not in entry["codes"]:
+            entry["codes"].append(code)
+        entry["rootCause"] = entry["rootCause"] or item["rootCause"]
+
+    def values(field: str) -> list[Any]:
+        return _unique_values(item.get(field) for item in chain)
+
+    evidence = {
+        "runID": run_id if run_id not in (None, "") else None,
+        "itemIDs": values("itemID"),
+        "outputIDs": values("outputID"),
+        "frameIndexes": values("frameIndex"),
+        "captureIDs": values("captureID"),
+        "jobIDs": values("jobID"),
+        "traceIDs": values("traceID"),
+        "toolIDs": values("toolID"),
+        "toolNames": values("toolName"),
+        "toolKinds": values("toolKind"),
+        "targetIDs": values("targetID"),
+    }
+    return {
+        "primary": root_causes[0] if root_causes else None,
+        "rootCauses": root_causes,
+        "chain": chain,
+        "invalidFrames": invalid_frames,
+        "evidence": evidence,
+        "count": len(records),
+        "truncated": truncated,
+        "rootCauseMarked": bool(root_causes),
+    }
+
+
 def search_item_summaries(data: dict[str, Any], searches: dict[str, Any], logs: Any) -> list[dict[str, Any]]:
     item_meta: dict[str, dict[str, Any]] = {}
     input_value = data.get("input") or {}
@@ -738,6 +935,11 @@ class DeviceAccess:
         searches = manual.get("searches") if isinstance(manual, dict) else None
         if isinstance(searches, dict) and searches:
             summary["search_items"] = search_item_summaries(data, searches, logs)
+        diagnosis = diagnosis_summary(
+            data.get("diagnostics"), data.get("id") or run
+        )
+        if diagnosis is not None:
+            summary["diagnosis"] = diagnosis
         return summary
 
     def get_gantt_data(self, run_id: Any) -> dict:

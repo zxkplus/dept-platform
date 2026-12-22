@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,12 @@ if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
 
 import superagent_bot  # noqa: E402
-from device_access import DeviceAccess, DeviceAccessError  # noqa: E402
+from device_access import (  # noqa: E402
+    MAX_DIAGNOSTICS,
+    DeviceAccess,
+    DeviceAccessError,
+    diagnosis_summary,
+)
 
 
 def sample_model() -> dict:
@@ -182,6 +188,61 @@ def sample_run_with_search_frames() -> dict:
     }
 
 
+def sample_diagnostics() -> list[dict]:
+    return [
+        {
+            "code": "two_lines_distance_invalid_input",
+            "message": "线段距离 1：算法输入无效，请检查图像和工具配置",
+            "stage": "search_frame",
+            "severity": "error",
+            "itemID": "search-1",
+            "outputID": "out-1",
+            "frameIndex": 3,
+            "captureID": "cap-3",
+            "jobID": "job-3",
+            "traceID": "trace-3",
+            "toolID": "tool-distance",
+            "toolName": "线段距离 1",
+            "toolKind": "two_lines_distance",
+            "targetID": "target-3",
+            "rootCause": False,
+            "details": {"reason": "invalid_input", "line": "线段距离 1"},
+        },
+        {
+            "code": "fit_line_insufficient_samples",
+            "message": "拟合直线 1：样本不足（insufficient_samples）",
+            "stage": "search_frame",
+            "severity": "error",
+            "itemID": "search-1",
+            "outputID": "out-1",
+            "frameIndex": 3,
+            "captureID": "cap-3",
+            "jobID": "job-3",
+            "traceID": "trace-3",
+            "toolID": "tool-line",
+            "toolName": "拟合直线 1",
+            "toolKind": "fit_line",
+            "targetID": "target-3",
+            "rootCause": True,
+            "details": {"reason": "insufficient_samples", "sampleCount": 2},
+        },
+        {
+            "code": "extrema_insufficient_valid_frames",
+            "message": "封锁环高度（1） 4 / 5 帧有效",
+            "stage": "extrema",
+            "severity": "error",
+            "itemID": "search-1",
+            "outputID": "out-1",
+            "frameIndex": None,
+            "captureID": None,
+            "jobID": "job-extrema",
+            "traceID": "trace-extrema",
+            "rootCause": False,
+            "details": {"validFrames": 4, "totalFrames": 5},
+        },
+    ]
+
+
 class DeviceAccessModelTests(unittest.TestCase):
     def setUp(self):
         self.device = DeviceAccess(
@@ -234,6 +295,176 @@ class DeviceAccessModelTests(unittest.TestCase):
             ],
             [("拟合直线 1", "insufficient_samples"), ("线段距离 1", "invalid_input")],
         )
+        # A pre-diagnostics run keeps the old fields and never gets a guessed diagnosis.
+        self.assertNotIn("diagnosis", summary)
+
+    def test_get_run_projects_diagnostics_into_diagnosis_and_keeps_existing_fields(self):
+        record = sample_run_with_search_frames()
+        record["diagnostics"] = sample_diagnostics()
+        with patch.object(self.device, "_http_get", return_value=record):
+            summary = self.device.get_run("run-1")
+
+        diagnosis = summary["diagnosis"]
+        self.assertEqual(diagnosis["count"], 3)
+        self.assertTrue(diagnosis["rootCauseMarked"])
+        self.assertFalse(diagnosis["truncated"])
+
+        primary = diagnosis["primary"]
+        self.assertEqual(primary["code"], "fit_line_insufficient_samples")
+        self.assertEqual(primary["stage"], "search_frame")
+        self.assertEqual(primary["severity"], "error")
+        self.assertEqual(primary["frameIndex"], 3)
+        self.assertEqual(primary["jobID"], "job-3")
+        self.assertEqual(primary["traceID"], "trace-3")
+        self.assertEqual(primary["toolID"], "tool-line")
+        self.assertEqual(primary["toolName"], "拟合直线 1")
+        self.assertEqual(primary["toolKind"], "fit_line")
+        self.assertTrue(primary["rootCause"])
+        self.assertEqual(
+            primary["details"],
+            {"reason": "insufficient_samples", "sampleCount": 2},
+        )
+
+        self.assertEqual([item["code"] for item in diagnosis["rootCauses"]], [primary["code"]])
+        # Input listed the downstream diagnostic first; chain must be root -> downstream.
+        self.assertEqual(
+            [item["code"] for item in diagnosis["chain"]],
+            [
+                "fit_line_insufficient_samples",
+                "two_lines_distance_invalid_input",
+                "extrema_insufficient_valid_frames",
+            ],
+        )
+        self.assertEqual(
+            diagnosis["invalidFrames"],
+            [
+                {
+                    "frameIndex": 3,
+                    "itemID": "search-1",
+                    "captureID": "cap-3",
+                    "rootCause": True,
+                    "codes": [
+                        "fit_line_insufficient_samples",
+                        "two_lines_distance_invalid_input",
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(
+            diagnosis["evidence"],
+            {
+                "runID": "run-1",
+                "itemIDs": ["search-1"],
+                "outputIDs": ["out-1"],
+                "frameIndexes": [3],
+                "captureIDs": ["cap-3"],
+                "jobIDs": ["job-3", "job-extrema"],
+                "traceIDs": ["trace-3", "trace-extrema"],
+                "toolIDs": ["tool-line", "tool-distance"],
+                "toolNames": ["拟合直线 1", "线段距离 1"],
+                "toolKinds": ["fit_line", "two_lines_distance"],
+                "targetIDs": ["target-3"],
+            },
+        )
+
+        # Existing projections are retained next to diagnosis.
+        self.assertEqual(summary["search_items"][0]["item_id"], "search-1")
+        self.assertEqual(
+            [failure["frame_index"] for failure in summary["search_items"][0]["algorithm_failures"]],
+            [3],
+        )
+
+    def test_diagnosis_does_not_guess_root_cause_when_no_flag_is_marked(self):
+        record = sample_run_with_search_frames()
+        record["diagnostics"] = [
+            {
+                "code": "downstream_a",
+                "message": "下游 A",
+                "frameIndex": 3,
+                "rootCause": False,
+            },
+            {
+                "code": "downstream_b",
+                "message": "下游 B",
+                "frameIndex": 5,
+            },
+        ]
+        with patch.object(self.device, "_http_get", return_value=record):
+            summary = self.device.get_run("run-1")
+
+        diagnosis = summary["diagnosis"]
+        self.assertIsNone(diagnosis["primary"])
+        self.assertEqual(diagnosis["rootCauses"], [])
+        self.assertFalse(diagnosis["rootCauseMarked"])
+        # No explicit root marker: keep backend order instead of inventing a root.
+        self.assertEqual(
+            [item["code"] for item in diagnosis["chain"]],
+            ["downstream_a", "downstream_b"],
+        )
+
+    def test_get_run_omits_diagnosis_for_missing_empty_or_invalid_diagnostics(self):
+        for diagnostics in (None, [], "not-a-list", [None, "x", {}]):
+            with self.subTest(diagnostics=diagnostics):
+                record = sample_run_with_search_frames()
+                if diagnostics is not None:
+                    record["diagnostics"] = diagnostics
+                with patch.object(self.device, "_http_get", return_value=record):
+                    summary = self.device.get_run("run-1")
+                self.assertNotIn("diagnosis", summary)
+                self.assertIn("search_items", summary)
+                self.assertIn("algorithm_failures", summary["search_items"][0])
+
+    def test_diagnosis_bounds_output_and_keeps_root_cause_when_truncating(self):
+        downstream = [
+            {
+                "code": f"downstream_{index}",
+                "message": "下游",
+                "frameIndex": index,
+                "rootCause": False,
+            }
+            for index in range(MAX_DIAGNOSTICS + 5)
+        ]
+        long_message = "根因" * 500
+        root = {
+            "code": "root",
+            "message": long_message,
+            "frameIndex": 3,
+            "rootCause": True,
+            "toolName": "拟合直线 1",
+            "details": {
+                "reason": "x" * 500,
+                "nested": {"ignored": True},
+                "list": [1, 2],
+                "count": 2,
+                "ok": True,
+            },
+        }
+        result = diagnosis_summary(downstream + [root], "run-x")
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["count"], MAX_DIAGNOSTICS + 6)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(result["chain"]), MAX_DIAGNOSTICS)
+        # The root cause is prioritized into the bounded chain even when it came last.
+        self.assertEqual(result["primary"]["code"], "root")
+        self.assertEqual(result["primary"]["message"], "根因" * 250 + "…")
+        self.assertEqual(len(result["primary"]["message"]), 501)
+        self.assertEqual(
+            result["primary"]["details"],
+            {"reason": "x" * 200 + "…", "count": 2, "ok": True},
+        )
+
+    def test_get_run_diagnosis_survives_result_summary_when_results_are_large(self):
+        record = sample_run_with_search_frames()
+        record["results"] = [{"blob": "x" * 9000}]
+        record["diagnostics"] = sample_diagnostics()
+        with patch.object(self.device, "_http_get", return_value=record):
+            summary = self.device.get_run("run-1", tail_logs=1)
+        self.assertIn("results_note", summary)
+        self.assertEqual(
+            summary["diagnosis"]["primary"]["code"], "fit_line_insufficient_samples"
+        )
+        self.assertEqual(len(summary["logs_tail"]), 1)
 
     def test_update_model_dry_run_returns_diff_without_writing(self):
         model = sample_model()
@@ -321,6 +552,72 @@ class DeviceAccessModelTests(unittest.TestCase):
         self.assertNotIn("deploy1_trial_model", names(False))
         self.assertIn("deploy1_update_model", names(True))
         self.assertIn("deploy1_trial_model", names(True))
+
+    def test_device_tool_description_requires_diagnosis_before_root_cause_guessing(self):
+        schema = next(
+            item
+            for item in superagent_bot._device_tool_schemas(False)
+            if item["function"]["name"] == "deploy1_get_run"
+        )
+        description = schema["function"]["description"]
+        for token in (
+            "diagnosis",
+            "primary",
+            "rootCauses",
+            "chain",
+            "invalidFrames",
+            "evidence",
+            "code",
+            "message",
+            "stage",
+            "severity",
+            "itemID",
+            "outputID",
+            "frameIndex",
+            "captureID",
+            "jobID",
+            "traceID",
+            "toolID",
+            "toolName",
+            "toolKind",
+            "targetID",
+            "rootCause",
+            "details",
+            "不返回 diagnosis",
+            "推断根因",
+            "qualified",
+            "不要从有效帧数量猜是哪一帧",
+        ):
+            self.assertIn(token, description)
+
+    def test_old_bot_system_prompt_puts_diagnosis_before_frame_and_score_guessing(self):
+        with patch.dict(
+            os.environ,
+            {"LLM_API_KEY": "test-key", "LLM_BASE_URL": "http://127.0.0.1:1", "LLM_MODEL": "test"},
+        ), patch.object(
+            superagent_bot,
+            "_stream_chat_round",
+            return_value=("ok", [], None),
+        ) as stream:
+            result = superagent_bot.llm_answer(
+                "为什么测量失败", [], device_access=object()
+            )
+        self.assertEqual(result, "ok")
+        payload = stream.call_args.args[2]
+        system_prompt = payload["messages"][0]["content"]
+        for token in (
+            "diagnosis",
+            "primary",
+            "rootCauses",
+            "chain",
+            "invalidFrames",
+            "evidence",
+            "诊断缺口",
+            "不要从 search_items 或 algorithm_failures 推断根因",
+            "qualified",
+            "不能只凭有效帧数量猜是哪一帧",
+        ):
+            self.assertIn(token, system_prompt)
 
     def test_trial_model_copies_project_and_applies_model_path_change(self):
         model = {

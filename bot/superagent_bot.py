@@ -557,11 +557,20 @@ def _device_tool_schemas(allow_write: bool = False) -> list[dict]:
                 "description": (
                     "只读：按 run_id 读取 deploy_1 的一次历史检测运行摘要，"
                     "包括状态、步骤、起止时间、错误、结果数和日志数。"
+                    "运行失败时先看 diagnosis：primary 为根因诊断，rootCauses 为全部根因，"
+                    "chain 按根因→下游顺序排列，invalidFrames 列出无效帧，"
+                    "evidence 汇总 run/item/frame/tool/job/capture/trace 等证据 ID；"
+                    "每条诊断含 code、message、stage、severity、itemID、outputID、frameIndex、"
+                    "captureID、jobID、traceID、toolID、toolName、toolKind、targetID、rootCause、details。"
+                    "旧运行没有 diagnostics 时不返回 diagnosis，此时应说明诊断缺口，"
+                    "不要从 search_items 或 algorithm_failures 推断根因；"
                     "search_items 会列出每个 search 项的逐帧候选：帧号、角度、匹配分、"
                     "qualified、逐帧测量值和失败原因；失败时还会列出失败算法节点的"
                     "工具名和原因（例如 fit_line insufficient_samples）。"
+                    "匹配分和 qualified 只表示搜索定位是否合格，不等于测量有效。"
                     "可以附带最后若干条日志，便于追查历史报错。"
-                    "排查“N / M 帧有效”时必须查看这些逐帧字段，不能从有效帧数量猜是哪一帧。"
+                    "排查“N / M 帧有效”时先用 diagnosis.invalidFrames（旧运行用 search_items 的 "
+                    "candidates）定位帧，不要从有效帧数量猜是哪一帧。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -1092,10 +1101,16 @@ def llm_answer(
             "当问题涉及某天、某个瓶型的历史运行或报错时，先用 deploy1_list_models 找到 model_id，"
             "再用 deploy1_list_runs 找到 run_id，必要时用 deploy1_get_run 读取运行详情；"
             "不要因为当前 /system/status 只有实时数据就断言历史记录不可查。"
-            "当运行错误包含“N / M 帧有效”时，必须查看 deploy1_get_run 返回的 search_items："
-            "candidates 中哪一帧无效、measurements/measurement_reasons 的原因，以及 "
-            "algorithm_failures 中失败的工具名和原因；不能从有效帧数量猜是哪一帧。"
-            "匹配分和 qualified 只表示搜索定位是否合格，不等于该帧测量有效。"
+            "当运行失败或报错时，先看 deploy1_get_run 返回的 diagnosis：primary 是根因诊断"
+            "（含 code、message、toolName、toolKind、frameIndex 等），rootCauses 是全部根因，"
+            "chain 按根因→下游顺序排列，invalidFrames 指出无效帧，"
+            "evidence 给出 run/item/frame/tool/job/capture/trace 等证据 ID。"
+            "旧运行没有 diagnostics、工具不返回 diagnosis 时，直接说明诊断缺口，"
+            "不要从 search_items 或 algorithm_failures 推断根因；"
+            "search_items 仍提供 candidates 的 measurements/measurement_reasons 和 "
+            "algorithm_failures 的工具名/原因。"
+            "匹配分和 qualified 只表示搜索定位是否合格，不等于该帧测量有效；"
+            "遇到“N / M 帧有效”时不能只凭有效帧数量猜是哪一帧。"
             "引用设备证据时写明工具名、deploy_1 和查询时间。"
         )
         if allow_device_write:

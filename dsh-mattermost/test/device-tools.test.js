@@ -125,6 +125,27 @@ test('device tools register with the preset allow-list, including write tools be
   }
 })
 
+test('get_run description and production persona require diagnosis-first triage', (t) => {
+  const { tool } = setup(t)
+  const description = tool('deploy1_get_run').description
+  for (const token of [
+    'diagnosis', 'primary', 'rootCauses', 'chain', 'invalidFrames', 'evidence',
+    'code', 'message', 'stage', 'severity', 'itemID', 'outputID', 'frameIndex', 'captureID',
+    'jobID', 'traceID', 'toolID', 'toolName', 'toolKind', 'targetID', 'rootCause', 'details',
+    '不返回 diagnosis', '推断根因', 'qualified', '不要从有效帧数量猜是哪一帧',
+  ]) {
+    assert.ok(description.includes(token), `get_run description missing ${token}`)
+  }
+
+  const persona = fs.readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  for (const token of [
+    'diagnosis', 'primary', 'rootCauses', 'chain', 'invalidFrames', 'evidence',
+    '没有 diagnosis', '推断根因', 'qualified', '不能只凭有效帧数量猜是哪一帧',
+  ]) {
+    assert.ok(persona.includes(token), `production persona missing ${token}`)
+  }
+})
+
 test('read-only deploy_1 tools dispatch with validated arguments and do not require an actor', async (t) => {
   const { tool, bridge, exec, claim } = setup(t)
   const results = []
@@ -367,7 +388,65 @@ test('device tool output schemas accept real DeviceAccess get_run/trial shapes a
   }
   const trialError = { ...trialSuccess, error: 'trial job reported a warning string' }
   const runError = { ...runSuccess, error: 'camera disconnected' }
-  const getRunToolShapes = [runSuccess, runError]
+  const runSuccessWithDiagnosis = {
+    ...runSuccess,
+    error: '封锁环高度（1） 4 / 5 帧有效',
+    search_items: [{
+      item_id: 'search-1',
+      candidates: [{ frame_index: 3, valid: false, score: 0.9962, qualified: true }],
+      algorithm_failures: [{ frame_index: 3, job_id: 'job-3', failed_observations: [] }],
+    }],
+    diagnosis: {
+      primary: {
+        code: 'fit_line_insufficient_samples',
+        message: '拟合直线 1：样本不足',
+        stage: 'search_frame',
+        severity: 'error',
+        itemID: 'search-1',
+        outputID: 'out-1',
+        frameIndex: 3,
+        captureID: 'cap-3',
+        jobID: 'job-3',
+        traceID: 'trace-3',
+        toolID: 'tool-line',
+        toolName: '拟合直线 1',
+        toolKind: 'fit_line',
+        targetID: 'target-3',
+        rootCause: true,
+        details: { reason: 'insufficient_samples' },
+      },
+      rootCauses: [{
+        code: 'fit_line_insufficient_samples',
+        toolName: '拟合直线 1',
+        rootCause: true,
+      }],
+      chain: [
+        { code: 'fit_line_insufficient_samples', rootCause: true },
+        { code: 'two_lines_distance_invalid_input', rootCause: false },
+      ],
+      invalidFrames: [{
+        frameIndex: 3, itemID: 'search-1', captureID: 'cap-3', rootCause: true,
+        codes: ['fit_line_insufficient_samples', 'two_lines_distance_invalid_input'],
+      }],
+      evidence: {
+        runID: '56e245b6-d3cb-4f10-89cd-74f145dc54ce',
+        itemIDs: ['search-1'],
+        outputIDs: ['out-1'],
+        frameIndexes: [3],
+        captureIDs: ['cap-3'],
+        jobIDs: ['job-3'],
+        traceIDs: ['trace-3'],
+        toolIDs: ['tool-line'],
+        toolNames: ['拟合直线 1'],
+        toolKinds: ['fit_line'],
+        targetIDs: ['target-3'],
+      },
+      count: 2,
+      truncated: false,
+      rootCauseMarked: true,
+    },
+  }
+  const getRunToolShapes = [runSuccess, runError, runSuccessWithDiagnosis]
   const trialToolShapes = [trialSuccess, trialError]
 
   const { tool, claim, exec, bridge, audits } = setup(t, {
@@ -380,7 +459,7 @@ test('device tool output schemas accept real DeviceAccess get_run/trial shapes a
   })
   const validate = (definition, value) => validateJsonSchemaValue(definition.output.schema, value, 'value')
 
-  for (let index = 0; index < 2; index++) {
+  for (let index = 0; index < 3; index++) {
     const result = await tool('deploy1_get_run').execute({ run_id: '56e245b6-d3cb-4f10-89cd-74f145dc54ce', tail_logs: 2 }, exec())
     assert.equal(result.ok, true)
     assert.deepEqual(validate(tool('deploy1_get_run'), result), [], JSON.stringify(result))
@@ -389,8 +468,13 @@ test('device tool output schemas accept real DeviceAccess get_run/trial shapes a
       assert.equal(result.error, null)
       assert.equal(result.results_count, 1)
       assert.equal(result.completionWritten, true)
-    } else {
+    } else if (index === 1) {
       assert.equal(result.error, 'camera disconnected')
+    } else {
+      assert.equal(result.error, '封锁环高度（1） 4 / 5 帧有效')
+      assert.equal(result.diagnosis.primary.code, 'fit_line_insufficient_samples')
+      assert.equal(result.diagnosis.invalidFrames[0].frameIndex, 3)
+      assert.equal(result.search_items[0].candidates[0].valid, false)
     }
   }
 

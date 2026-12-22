@@ -40,10 +40,22 @@ measurement machine through these read-only tools:
 - `deploy1_uptime`: uptime and load
 - `deploy1_list_models`: measurement-model summaries (id, name, revision, readiness)
 - `deploy1_list_runs`: historical runs for a model, newest first
-- `deploy1_get_run`: one historical run summary with per-frame search
-  candidates, measured values/failure reasons and failed algorithm tool
-  observations, optionally with the last `tail_logs` entries and archived
-  image metadata
+- `deploy1_get_run`: one historical run summary. When the run JSON carries
+  `diagnostics[]`, the summary adds a `diagnosis` object with `primary` (the
+  root-cause diagnostic), `rootCauses`, `chain` in root-cause -> downstream
+  order, `invalidFrames`, and `evidence` IDs (run/item/frame/tool/job/capture/
+  trace, plus tool names/kinds and target/output IDs). Each entry keeps the
+  Diagnostic fields (`code`, `message`, `stage`, `severity`, `itemID`,
+  `outputID`, `frameIndex`, `captureID`, `jobID`, `traceID`, `toolID`,
+  `toolName`, `toolKind`, `targetID`, `rootCause`, bounded `details`). Runs
+  recorded before the diagnostics contract omit `diagnosis`; the bot then
+  states that gap and does not infer a root cause from `search_items`. The
+  summary also retains `search_items` with per-frame search candidates
+  (measured values/failure reasons) and failed algorithm tool observations,
+  optionally with the last `tail_logs` entries and archived image metadata.
+  Matching score and `qualified` describe localization only, not measurement
+  validity, and the bot must not guess which frame failed from an "N / M
+  frames valid" count.
 - `deploy1_get_model`: model/recipe summary with the current revision, items,
   and search-parameter JSON Pointer paths
 - `deploy1_read_model`: read one model subtree by JSON Pointer
