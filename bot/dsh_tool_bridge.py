@@ -54,6 +54,7 @@ OPS: dict[str, str] = {
     "device.list_models": "read",
     "device.list_runs": "read",
     "device.get_run": "read",
+    "device.gantt_data": "read",
     "device.get_model": "read",
     "device.read_model": "read",
     "device.update_model": "write",
@@ -72,6 +73,7 @@ DEVICE_TOOLS = {
     "device.list_models": "deploy1_list_models",
     "device.list_runs": "deploy1_list_runs",
     "device.get_run": "deploy1_get_run",
+    "device.gantt_data": "deploy1_get_gantt_data",
     "device.get_model": "deploy1_get_model",
     "device.read_model": "deploy1_read_model",
     "device.update_model": "deploy1_update_model",
@@ -447,6 +449,9 @@ def _device_handler(op: str, args: dict[str, Any], actor: Any) -> dict[str, Any]
             run_id = _require_id(args, "run_id")
             tail_logs = _optional_int(args, "tail_logs", 0, minimum=0, maximum=50)
             result = device.get_run(run_id, tail_logs)
+        elif op == "device.gantt_data":
+            run_id = _require_id(args, "run_id")
+            result = device.get_gantt_data(run_id)
         elif op == "device.get_model":
             model_id = _require_id(args, "model_id")
             result = device.get_model_summary(model_id)

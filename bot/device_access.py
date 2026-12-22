@@ -19,7 +19,7 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,20 @@ def _validate_id(value: Any, label: str) -> str:
     if not ID_RE.fullmatch(text):
         raise DeviceAccessError(f"{label} is not a valid identifier")
     return text
+
+
+def _iso_utc(value: Any) -> datetime | None:
+    """Parse a deploy_1 ISO timestamp without guessing its timezone."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _pointer_parts(path: Any) -> list[str]:
@@ -560,6 +574,130 @@ class DeviceAccess:
                 if isinstance(value, dict)
             ]
         return summary
+
+    def get_gantt_data(self, run_id: Any) -> dict:
+        """Compact, read-only call timings for the fixed software→algorithm gantt.
+
+        A run record can contain 600+ logs and dozens of oversized algorithm_call
+        evidence objects.  The gantt only needs five timestamps per call, so this
+        method keeps that compact projection instead of sending the whole record
+        through the DSH tool bridge.
+        """
+        run = _validate_id(run_id, "run_id")
+        data = self._http_get("/machine-mvp/runs/" + run)
+        if not isinstance(data, dict):
+            raise DeviceAccessError("deploy_1 run response is not an object")
+        logs = data.get("logs")
+        if not isinstance(logs, list):
+            logs = []
+        cycle_start = _iso_utc(data.get("cycleStartedAt")) or _iso_utc(data.get("startedAt"))
+        cycle_end = _iso_utc(data.get("cycleEndedAt")) or _iso_utc(data.get("finishedAt"))
+        excluded = {
+            "missing_timings": 0,
+            "invalid_timings": 0,
+            "before_cycle": 0,
+            "after_cycle": 0,
+        }
+        rows: list[dict[str, Any]] = []
+        versions: set[str] = set()
+        total_calls = 0
+        for index, log in enumerate(logs):
+            if not isinstance(log, dict) or log.get("step") != "algorithm_call":
+                continue
+            total_calls += 1
+            detail = log.get("detail")
+            detail = detail if isinstance(detail, dict) else {}
+            job = detail.get("Job")
+            job = job if isinstance(job, dict) else {}
+            timings = job.get("timings")
+            if not isinstance(timings, dict):
+                excluded["missing_timings"] += 1
+                continue
+            parsed: dict[str, datetime] = {}
+            for key in ("submitStartedAt", "submitReturnedAt", "claimedAt",
+                        "terminalObservedAt", "resultSavedAt"):
+                moment = _iso_utc(timings.get(key))
+                if moment is None:
+                    excluded["invalid_timings"] += 1
+                    break
+                parsed[key] = moment
+            if len(parsed) != 5:
+                continue
+            ss = parsed["submitStartedAt"]
+            if cycle_start is not None and ss < cycle_start:
+                excluded["before_cycle"] += 1
+                continue
+            if cycle_end is not None and ss > cycle_end:
+                excluded["after_cycle"] += 1
+                continue
+            raw_kind = str(detail.get("Kind") or job.get("kind") or "").strip()
+            runtime = job.get("runtime")
+            if isinstance(runtime, dict):
+                version = str(runtime.get("algorithmVersion") or "").strip()
+                if version:
+                    versions.add(version)
+            snapshot = job.get("snapshot")
+            tools = snapshot.get("tools") if isinstance(snapshot, dict) else None
+            names = [
+                str(tool.get("name")).strip()
+                for tool in (tools if isinstance(tools, list) else [])
+                if isinstance(tool, dict) and str(tool.get("name") or "").strip()
+            ]
+            execution_order = job.get("executionOrder")
+            count = len(execution_order) if isinstance(execution_order, list) and execution_order else len(names)
+            if names:
+                label = names[0] if count <= 1 else f"{names[0]} 等{count}项"
+            elif raw_kind == "localization_preview":
+                label = "定位图匹配"
+            else:
+                label = raw_kind or "算法调用"
+            kind = "match" if raw_kind in ("localization_preview", "reference_match") else "run"
+            ss_ms = int(ss.timestamp() * 1000)
+            se_ms = int(parsed["submitReturnedAt"].timestamp() * 1000)
+            cl_ms = int(parsed["claimedAt"].timestamp() * 1000)
+            tm_ms = int(parsed["terminalObservedAt"].timestamp() * 1000)
+            sv_ms = int(parsed["resultSavedAt"].timestamp() * 1000)
+            rows.append({
+                "index": len(rows) + 1,
+                "log_index": index,
+                "call_id": str(job.get("id") or ""),
+                "label": label,
+                "kind": kind,
+                # ISO strings preserve the exact source values; the *_ms values
+                # are derived from a single UTC parse and are convenient for plotting.
+                "ss": timings.get("submitStartedAt"),
+                "se": timings.get("submitReturnedAt"),
+                "cl": timings.get("claimedAt"),
+                "tm": timings.get("terminalObservedAt"),
+                "sv": timings.get("resultSavedAt"),
+                "ss_ms": ss_ms,
+                "se_ms": se_ms,
+                "cl_ms": cl_ms,
+                "tm_ms": tm_ms,
+                "sv_ms": sv_ms,
+                "submit_ms": se_ms - ss_ms,
+                "compute_ms": tm_ms - cl_ms,
+                "archive_ms": sv_ms - tm_ms,
+            })
+        rows.sort(key=lambda row: row["ss_ms"])
+        for number, row in enumerate(rows, 1):
+            row["index"] = number
+        return {
+            "run_id": data.get("id") or run,
+            "model_id": data.get("modelID"),
+            "status": data.get("status"),
+            "started_at": data.get("startedAt"),
+            "finished_at": data.get("finishedAt"),
+            "cycle_started_at": data.get("cycleStartedAt"),
+            "cycle_ended_at": data.get("cycleEndedAt"),
+            "cycle_started_ms": int(cycle_start.timestamp() * 1000) if cycle_start else None,
+            "cycle_ended_ms": int(cycle_end.timestamp() * 1000) if cycle_end else None,
+            "algorithm_versions": sorted(versions),
+            "total_algorithm_calls": total_calls,
+            "included_calls": len(rows),
+            "excluded_calls": excluded,
+            "calls": rows,
+        }
 
     def trial_model(
         self,

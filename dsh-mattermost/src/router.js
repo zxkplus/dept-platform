@@ -37,7 +37,7 @@ export const DEFAULT_TOOL_ALLOW = [
   'search_code', 'read_code', 'list_code_files', 'repo_info',
   'execute_python', 'read_attachment',
   'deploy1_system_status', 'deploy1_docker_ps', 'deploy1_docker_logs', 'deploy1_disk', 'deploy1_uptime',
-  'deploy1_list_models', 'deploy1_list_runs', 'deploy1_get_run', 'deploy1_get_model', 'deploy1_read_model',
+  'deploy1_list_models', 'deploy1_list_runs', 'deploy1_get_run', 'deploy1_get_gantt_data', 'deploy1_get_model', 'deploy1_read_model',
   'deploy1_update_model', 'deploy1_trial_model',
 ]
 

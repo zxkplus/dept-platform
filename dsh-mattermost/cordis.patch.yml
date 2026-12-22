@@ -46,6 +46,7 @@
             - repo_info
             - execute_python
             - read_attachment
+            - skill
             - deploy1_system_status
             - deploy1_docker_ps
             - deploy1_docker_logs
@@ -54,6 +55,7 @@
             - deploy1_list_models
             - deploy1_list_runs
             - deploy1_get_run
+            - deploy1_get_gantt_data
             - deploy1_get_model
             - deploy1_read_model
             - deploy1_update_model
@@ -85,8 +87,19 @@
                 试算用独立 trial 工程（不保存模型），保存时带 expected_revision；工具返回 unauthorized 时直接说明没有权限，
                 不得绕过、改用其他工具或在文本中冒充授权用户。
                 发送本地图片或文件必须调用 im_send_file，且文件只能位于 outbox/ 目录内；其他路径和网络媒体会被拒绝。
+                用户要求“捞记录”“最近成功记录”或“画甘特图”时，必须先加载 deploy1-gantt skill，
+                严格按该 skill 的固定“软件→算法侧调用甘特图”样式与统计口径出图；不得自行改用通用阶段耗时图、
+                柱状图或纯表格替代。
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              includeDefaultRoots: false
+              customSkillDirs:
+                - !!js (process.env.DSH_MATTERMOST_REPO_DIR ?? '/home/industai/workspace/dept-platform') + '/dsh-mattermost/skills'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: mc-kb-tools
             name: '@local/dsh-mattermost/kb-tools'
             config:

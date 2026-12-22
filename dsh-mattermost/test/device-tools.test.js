@@ -9,7 +9,7 @@ import { DEFAULT_TOOL_ALLOW } from '../src/router.js'
 
 const READ_TOOLS = [
   'deploy1_system_status', 'deploy1_docker_ps', 'deploy1_docker_logs', 'deploy1_disk', 'deploy1_uptime',
-  'deploy1_list_models', 'deploy1_list_runs', 'deploy1_get_run', 'deploy1_get_model', 'deploy1_read_model',
+  'deploy1_list_models', 'deploy1_list_runs', 'deploy1_get_run', 'deploy1_get_gantt_data', 'deploy1_get_model', 'deploy1_read_model',
 ]
 const WRITE_TOOLS = ['deploy1_update_model', 'deploy1_trial_model']
 const ALL_TOOLS = [...READ_TOOLS, ...WRITE_TOOLS]
@@ -106,6 +106,7 @@ function opResult(op) {
   if (op === 'device.list_models') return { total: 1, items: [{ id: 'm1' }] }
   if (op === 'device.list_runs') return { model_id: 'm1', total: 0, items: [] }
   if (op === 'device.get_run') return { id: 'r1', status: 'done' }
+  if (op === 'device.gantt_data') return { run_id: 'r1', included_calls: 0, calls: [] }
   if (op === 'device.get_model') return { id: 'm1', revision: 81 }
   if (op === 'device.read_model') return { model_id: 'm1', path: '/name', value: 'x' }
   if (op === 'device.update_model') return { model_id: 'm1', revision: 81, changed: true, dry_run: true, changes: [] }
@@ -131,6 +132,7 @@ test('read-only deploy_1 tools dispatch with validated arguments and do not requ
     const args = name === 'deploy1_docker_logs' ? { container: 'measure-v2', tail: 5 }
       : name === 'deploy1_list_runs' ? { model_id: 'm1', limit: 3 }
         : name === 'deploy1_get_run' ? { run_id: 'r1', tail_logs: 2 }
+          : name === 'deploy1_get_gantt_data' ? { run_id: 'r1' }
           : name === 'deploy1_get_model' ? { model_id: 'm1' }
             : name === 'deploy1_read_model' ? { model_id: 'm1', path: '/name' }
               : {}

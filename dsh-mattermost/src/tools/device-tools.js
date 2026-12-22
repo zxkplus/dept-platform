@@ -208,6 +208,17 @@ export function registerDeviceTools(ctx, { bridge, tracker, writeUsers, timeouts
   })
 
   registerRead({
+    name: 'deploy1_get_gantt_data',
+    description: '只读：为甘特图提取一次 deploy_1 记录的软件→算法侧调用时间行（每条含 label/kind、ss/se/cl/tm/sv 与提交/计算/归档毫秒），不返回完整日志。用户要求捞记录画甘特图时，优先用它取数。',
+    parameters: {
+      run_id: { type: 'string', required: true, description: 'Run id.' },
+    },
+    op: 'device.gantt_data',
+    validate: (args) => (isValidId(args.run_id) ? undefined : errorResult('invalid', 'run_id is not a valid identifier')),
+    buildArgs: (args) => ({ run_id: args.run_id }),
+  })
+
+  registerRead({
     name: 'deploy1_get_model',
     description: '只读：读取 deploy_1 上某个机台模型/配方概要（revision、瓶型参数、测量项索引、search 参数集合及 JSON Pointer 路径）；写模型前先用它取 revision。',
     parameters: {

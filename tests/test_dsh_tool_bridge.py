@@ -404,6 +404,10 @@ class DeviceBridgeTests(unittest.TestCase):
             self.calls.append(("get_run", run_id, tail_logs))
             return {"id": run_id, "logs_count": 2}
 
+        def get_gantt_data(self, run_id):
+            self.calls.append(("get_gantt_data", run_id))
+            return {"run_id": run_id, "included_calls": 0, "calls": []}
+
         def get_model_summary(self, model_id):
             self.calls.append(("get_model_summary", model_id))
             return {"id": model_id, "revision": 81}
@@ -456,6 +460,9 @@ class DeviceBridgeTests(unittest.TestCase):
         run = bridge.handle_request({"v": 1, "op": "device.get_run", "args": {"run_id": "r1", "tail_logs": 2}})
         self.assertEqual(run["result"]["id"], "r1")
         self.assertIn(("get_run", "r1", 2), self.device.calls)
+        gantt = bridge.handle_request({"v": 1, "op": "device.gantt_data", "args": {"run_id": "r1"}})
+        self.assertEqual(gantt["result"]["tool"], "deploy1_get_gantt_data")
+        self.assertIn(("get_gantt_data", "r1"), self.device.calls)
         model = bridge.handle_request({"v": 1, "op": "device.get_model", "args": {"model_id": "m1"}})
         self.assertEqual(model["result"]["revision"], 81)
         read = bridge.handle_request({

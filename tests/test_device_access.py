@@ -234,6 +234,83 @@ class DeviceAccessModelTests(unittest.TestCase):
         )
         self.assertEqual(job_body["editDTO"]["detectionAssetID"], "asset-1")
 
+    def test_get_gantt_data_projects_only_cycle_call_timings(self):
+        def call(kind, tools, timings=None, execution_order=None):
+            detail = {
+                "Kind": kind,
+                "Job": {
+                    "id": "job",
+                    "runtime": {"algorithmVersion": "measure-v2-test"},
+                    "snapshot": {"tools": tools},
+                    "executionOrder": execution_order or [],
+                },
+            }
+            if timings is not None:
+                detail["Job"]["timings"] = timings
+            return {"step": "algorithm_call", "detail": detail}
+
+        def timing(iso):
+            return {key: iso for key in (
+                "submitStartedAt", "submitReturnedAt", "claimedAt",
+                "terminalObservedAt", "resultSavedAt",
+            )}
+
+        record = {
+            "id": "run-gantt",
+            "modelID": "model-1",
+            "status": "succeeded",
+            "cycleStartedAt": "2026-12-16T06:55:37.905Z",
+            "cycleEndedAt": "2026-12-16T06:56:06.704Z",
+            "logs": [
+                call("reference_match", []),
+                call(
+                    "run",
+                    [{"name": "周期前"}],
+                    timing("2026-12-16T06:55:30.000Z"),
+                ),
+                call(
+                    "run",
+                    [{"name": "瓶口外径"}, {"name": "模板匹配点 1"}],
+                    {
+                        "submitStartedAt": "2026-12-16T06:55:40.385Z",
+                        "submitReturnedAt": "2026-12-16T06:55:40.717Z",
+                        "claimedAt": "2026-12-16T06:55:40.377Z",
+                        "terminalObservedAt": "2026-12-16T06:55:41.776Z",
+                        "resultSavedAt": "2026-12-16T06:55:41.781Z",
+                    },
+                    ["a", "b"],
+                ),
+                call(
+                    "localization_preview",
+                    [],
+                    {
+                        "submitStartedAt": "2026-12-16T06:55:49.401Z",
+                        "submitReturnedAt": "2026-12-16T06:55:49.700Z",
+                        "claimedAt": "2026-12-16T06:55:49.390Z",
+                        "terminalObservedAt": "2026-12-16T06:55:50.000Z",
+                        "resultSavedAt": "2026-12-16T06:55:50.010Z",
+                    },
+                ),
+            ],
+        }
+        with patch.object(self.device, "_http_get", return_value=copy.deepcopy(record)):
+            result = self.device.get_gantt_data("run-gantt")
+
+        self.assertEqual(result["included_calls"], 2)
+        self.assertEqual(result["total_algorithm_calls"], 4)
+        self.assertEqual(result["excluded_calls"], {
+            "missing_timings": 1,
+            "invalid_timings": 0,
+            "before_cycle": 1,
+            "after_cycle": 0,
+        })
+        self.assertEqual(result["algorithm_versions"], ["measure-v2-test"])
+        self.assertEqual(result["calls"][0]["label"], "瓶口外径 等2项")
+        self.assertEqual(result["calls"][0]["kind"], "run")
+        self.assertEqual(result["calls"][0]["submit_ms"], 332)
+        self.assertEqual(result["calls"][1]["label"], "定位图匹配")
+        self.assertEqual(result["calls"][1]["kind"], "match")
+
 
 if __name__ == "__main__":
     unittest.main()

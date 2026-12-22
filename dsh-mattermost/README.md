@@ -31,6 +31,7 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
   `kb_search`, `kb_read`, `read_inbound_file`, `search_code`, `read_code`, `list_code_files`, `repo_info`,
   `execute_python`, `read_attachment`, `deploy1_system_status`, `deploy1_docker_ps`, `deploy1_docker_logs`,
   `deploy1_disk`, `deploy1_uptime`, `deploy1_list_models`, `deploy1_list_runs`, `deploy1_get_run`,
+  `deploy1_get_gantt_data`, `skill`,
   `deploy1_get_model`, `deploy1_read_model`, `deploy1_update_model`, `deploy1_trial_model`. No bash / write / edit /
   generic fs / glob / grep / shell tools. `execute_python` is the only code-execution path and always goes through the
   existing Docker sandbox. The two deploy_1 write/trial tools are visible but require the current turn's Mattermost
@@ -200,6 +201,7 @@ The bundle's `cordis.patch.yml` supplies defaults; the profile's `cordis.patch.y
               kb_search, kb_read, read_inbound_file, search_code, read_code, list_code_files, repo_info,
               execute_python, read_attachment, deploy1_system_status, deploy1_docker_ps, deploy1_docker_logs,
               deploy1_disk, deploy1_uptime, deploy1_list_models, deploy1_list_runs, deploy1_get_run,
+              deploy1_get_gantt_data, skill,
               deploy1_get_model, deploy1_read_model, deploy1_update_model, deploy1_trial_model]
 ```
 
@@ -229,9 +231,13 @@ rather than removing the tool (so `restrict.allow` never references an unknown t
   `im_read_image`).
 - **deploy_1 read-only** — `deploy1_system_status`, `deploy1_docker_ps`, `deploy1_docker_logs` (two allowlisted
   containers), `deploy1_disk`, `deploy1_uptime`, `deploy1_list_models`, `deploy1_list_runs`, `deploy1_get_run`,
-  `deploy1_get_model`, `deploy1_read_model` reuse `bot/device_access.py` (fixed SSH commands, HTTP timeout 20/30 s,
+  `deploy1_get_gantt_data`, `deploy1_get_model`, `deploy1_read_model` reuse `bot/device_access.py` (fixed SSH commands,
+  HTTP timeout 20/30 s,
   model/run id and argument validation, JSON Pointer reads). No actor is required for reads; `DEPLOY1_HOST` unset
   returns `unavailable`.
+  `deploy1_get_gantt_data` returns compact per-call timing rows (`label/kind`, `ss/se/cl/tm/sv`, submit/compute/archive
+  milliseconds) from `DeviceAccess.get_gantt_data`; it is for the fixed software→algorithm Gantt and avoids sending
+  the full 600-line-plus run log through the model.
 - **deploy_1 write/trial** — `deploy1_update_model` and `deploy1_trial_model` preserve `DeviceAccess` semantics:
   `expected_revision` optimistic lock, `MODEL_WRITE_ROOTS`/`PROTECTED_ITEM_FIELDS` protection, automatic model backup
   before save (default `~/.local/share/superagent/model-backups`, override `DEPLOY1_BACKUP_DIR`), `dry_run=true` diff
@@ -280,6 +286,20 @@ the bot `outboxDir` aligned).
 The `im` row's `tools.readOnly` must stay `false` (the model needs `im_send` / `im_reply` / `im_send_file`).
 `session-commands`' `/new` does not reset router sessions because `mattermost-router` is not in `resettable`; `/stop`
 works. This is a documented PoC limitation.
+
+### Gantt skill (`deploy1-gantt`)
+
+`preset-mattermost` mounts a scoped `@deepseek-ai/dsh-skill-filesystem` (custom directory
+`<repo>/dsh-mattermost/skills`, `includeDefaultRoots: false`) and `@deepseek-ai/dsh-tool-skill`; `skill` is in the
+router allow-list. The skill file is
+[`skills/deploy1-gantt/SKILL.md`](skills/deploy1-gantt/SKILL.md): when the user says “捞记录 / 最近成功记录 / 画甘特图 /
+Gantt”, the bot must load it and use the fixed **软件→算法侧调用甘特图** style (submit/compute/archive colors, exact
+UTC+8 labels, idle/prep bands, KPI cards, hardware panel, detail table). It reads compact call rows with
+`deploy1_get_gantt_data`; it must not substitute a generic stage-duration chart or a table-only answer.
+
+DSH captures a session's preset/tool composition when the session is created. Deploying this skill therefore affects
+**new top-level threads**; existing threads keep their previous composition. Restart `dsh-mattermost.service` after
+changing the skill or preset files.
 
 ## Create the Mattermost bot and start
 
