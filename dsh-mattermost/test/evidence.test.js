@@ -122,3 +122,13 @@ test('failed tool results are not used as evidence', () => {
   })
   assert.deepEqual(store.items('im-1'), [])
 })
+
+test('a stale end does not clear evidence of a newer turn', () => {
+  const store = new EvidenceStore()
+  const first = store.begin('im-1')
+  const second = store.begin('im-1')
+  store.end('im-1', first)
+  assert.ok(store.turns.get('im-1'))
+  store.end('im-1', second)
+  assert.equal(store.turns.get('im-1'), undefined)
+})

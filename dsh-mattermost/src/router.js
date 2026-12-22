@@ -28,6 +28,8 @@
  *   are stopped/cleared/removed;
  * - `im/before-send` appends the current turn's "依据（可复查）" footer to text publications before the
  *   media guard inspects the final content.
+ * - if a `done` turn made no outgoing publication, `ReplyFallback` publishes the trailing assistant
+ *   text after the last tool call to the trigger thread (evidence and media guard still apply).
  */
 
 import fs from 'node:fs'
@@ -37,6 +39,7 @@ import z from '@deepseek-ai/schemastery'
 import { fromMarkdown } from '@deepseek-ai/cordis-plugin-im-markdown'
 import { isAllowedEmojiName, isAllowedMentionLabel } from './adapter/modes/render.js'
 import { appendEvidence, EvidenceStore } from './evidence.js'
+import { ReplyFallback } from './fallback.js'
 import { StatusReactions } from './progress.js'
 import { TypingIndicators } from './typing.js'
 
@@ -82,6 +85,8 @@ export const Config = z.object({
   allowedPlatforms: z.array(z.string()).default(['mattermost']),
   /** Maximum inline `data:` / `base64:` bytes accepted by the media guard. */
   maxInlineBytes: z.natural().min(1).default(DEFAULT_MAX_INLINE_BYTES),
+  /** Publish the final assistant text when a completed turn made no outbound publication. */
+  replyFallback: z.boolean().default(true),
 }).description('Mattermost 线程会话路由与出站媒体守卫')
 
 /** Deterministic session key and thread root of one admitted message. */
@@ -320,11 +325,11 @@ export async function findDisallowedReference(content, options) {
  * Create the `im/before-send` waterfall listener. It appends the current turn's evidence footer,
  * then runs the media guard and only sets `outgoing.drop`; it never throws.
  * @param {object} config - resolved router config (`outboxDir`, `maxInlineBytes`).
- * @param {{ evidence?: EvidenceStore, logger?: object }} [options] - evidence store and optional logger.
+ * @param {{ evidence?: EvidenceStore, logger?: object, onOutgoing?: Function }} [options] - evidence store, logger and publication tracker.
  */
 export function createSendGuard(config, options = {}) {
   const outboxDir = path.resolve(config.outboxDir)
-  const { evidence, logger } = options
+  const { evidence, logger, onOutgoing } = options
   let outboxRealPromise
   const outboxReal = async () => {
     if (outboxRealPromise === undefined) {
@@ -352,6 +357,13 @@ export function createSendGuard(config, options = {}) {
       outgoing.drop = `mattermost media guard failed to inspect the publication: ${error instanceof Error ? error.message : String(error)}`
     }
     await next()
+    if (!outgoing.drop && typeof onOutgoing === 'function') {
+      try {
+        onOutgoing(outgoing)
+      } catch (error) {
+        logger?.warn?.('[mattermost-router] could not record outgoing publication: %s', error instanceof Error ? error.message : String(error))
+      }
+    }
   }
 }
 
@@ -369,29 +381,42 @@ export function apply(ctx, config) {
   const evidence = new EvidenceStore()
   const typing = new TypingIndicators(ctx)
   const progress = new StatusReactions(ctx)
+  const fallback = new ReplyFallback(ctx)
+  const evidenceTurns = new Map()
+  const onOutgoing = (outgoing) => fallback.noteOutgoing(outgoing)
   ctx.on('im/message', createMessageHandler(config, ctx.im))
   ctx.on('tools/result', (exec, result) => evidence.addToolResult(exec, result))
   ctx.on('im/activity', (activity, change) => {
     if (activity?.session?.owner !== 'mattermost-router') return
     const sessionId = activity.session.sessionId
     if (change === 'start') {
-      evidence.begin(sessionId)
+      evidenceTurns.set(sessionId, evidence.begin(sessionId))
       typing.start(activity)
       progress.start(activity)
+      if (config.replyFallback !== false) fallback.start(activity)
     } else if (change === 'end') {
+      const evidenceTurn = evidenceTurns.get(sessionId)
+      evidenceTurns.delete(sessionId)
       typing.stop(sessionId)
       progress.end(activity)
-      evidence.end(sessionId)
+      const fallbackDone = config.replyFallback === false
+        ? Promise.resolve()
+        : Promise.resolve(fallback.end(activity)).catch((error) => {
+          ctx.logger?.warn?.('[mattermost-router] reply fallback failed: %s', error instanceof Error ? error.message : String(error))
+        })
+      fallbackDone.finally(() => evidence.end(sessionId, evidenceTurn))
     } else {
       progress.update(activity)
     }
   })
-  ctx.on('im/before-send', createSendGuard(config, { evidence, logger: ctx.logger }))
+  ctx.on('im/before-send', createSendGuard(config, { evidence, logger: ctx.logger, onOutgoing }))
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       typing.dispose()
       progress.dispose()
+      fallback.dispose()
       evidence.dispose()
+      evidenceTurns.clear()
     }, 'mattermost-router: typing and evidence cleanup')
   }
 }

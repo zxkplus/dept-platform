@@ -133,10 +133,13 @@ export class EvidenceStore {
 
   begin(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId) return
-    this.turns.set(sessionId, { items: new Map(), commits: new Map() })
+    const turn = { items: new Map(), commits: new Map() }
+    this.turns.set(sessionId, turn)
+    return turn
   }
 
-  end(sessionId) {
+  end(sessionId, expected) {
+    if (expected !== undefined && this.turns.get(sessionId) !== expected) return
     this.turns.delete(sessionId)
   }
 

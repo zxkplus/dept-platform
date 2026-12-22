@@ -316,3 +316,55 @@ test('the send guard appends current-turn evidence before inspecting the final c
   assert.match(outgoing.content.at(-1).attrs.content, /依据（可复查）/)
   assert.match(outgoing.content.at(-1).attrs.content, /wiki\/a\.md/)
 })
+
+test('the send guard reports a non-dropped publication to the reply fallback tracker', async (t) => {
+  const { dir } = tempOutbox(t)
+  const seen = []
+  const outgoing = {
+    chat: 'mattermost:bot-id|chan-1',
+    content: [h.text('结论')],
+    options: { session: 'im-1' },
+    original: [h.text('结论')],
+  }
+  await createSendGuard({ ...baseConfig, outboxDir: dir }, { onOutgoing: (value) => seen.push(value) })(outgoing, async () => {})
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0], outgoing)
+})
+
+test('apply publishes a completed turn when the model did not call im_reply or im_send', async (t) => {
+  const { dir } = tempOutbox(t)
+  const sent = []
+  const listeners = new Map()
+  const ctx = {
+    im: {
+      ...fakeIm(),
+      async send(...args) {
+        sent.push(args)
+        return { status: 'confirmed' }
+      },
+    },
+    logger: { warn() {} },
+    on(event, listener) {
+      listeners.set(event, listener)
+      return () => listeners.delete(event)
+    },
+  }
+  apply(ctx, { ...baseConfig, outboxDir: path.join(dir, 'outbox') })
+  const activity = {
+    session: {
+      sessionId: 'im-1',
+      owner: 'mattermost-router',
+      bindings: [{ chat: 'mattermost:bot-id|chan-1', writable: true, home: true, thread: 'post-1' }],
+    },
+    turn: 1,
+    status: 'done',
+    segments: [{ kind: 'text', text: '最终回答' }],
+    trigger: { key: 'mattermost:bot-id|post-1', chat: { key: 'mattermost:bot-id|chan-1' } },
+  }
+  listeners.get('im/activity')(activity, 'start')
+  listeners.get('im/activity')(activity, 'end')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0][0], 'mattermost:bot-id|chan-1')
+  assert.deepEqual(sent[0][2], { session: 'im-1', quote: 'mattermost:bot-id|post-1' })
+})

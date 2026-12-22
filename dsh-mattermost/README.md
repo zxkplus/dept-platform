@@ -73,13 +73,18 @@ Production migration plan: [`../docs/dsh-mattermost-migration-plan.md`](../docs/
   deleted-post tombstone in the channel, unlike a temporary progress message. In addition, long text
   replies are revealed with progressive edits after posting (typewriter effect; files and short replies
   are immediate). This is a synthetic reveal, not live model-token streaming.
+- **Reply fallback**: sessions use `output: 'none'`, so the model must call `im_reply` / `im_send` /
+  `im_send_file` to publish. If a turn ends `done` without any outgoing publication (for example, the model
+  wrote its final answer only as plain assistant text), the router publishes the trailing assistant text after
+  the last tool call into the trigger thread through the IM send funnel (`replyFallback`, default `true`).
+  Evidence footer and media guard still apply; reasoning and intermediate text are never sent.
 - **Recovery**: adapter keeps no mapping; router key is deterministic and `dsh-im` persists `im_sessions` plus Session
   logs under `$DSH_HOME`. Keep `$DSH_HOME` on persistent storage and use one process per home.
 - **Not in this PoC**: live token-streamed final answers (the post is created and then revealed by edits), `/new`/`/clear`
   thread reset, channel timeline replies, history
   backfill, thread/channel history attachments, buttons/selects/reactions, multi-channel and multi-bot, `members`,
   `getMessageList`, edit/delete of ordinary messages. Native typing is supported; a narrow responsive Mattermost
-  client may hide it, but the temporary progress message remains visible. See design §2.2.
+  client may hide it, but the reaction and typewriter reveal remain visible. See design §2.2.
 
 ## Package layout
 
@@ -94,7 +99,8 @@ dsh-mattermost/
     connector.js               # registers platform `mattermost` with ctx.imConnector + check()
     router.js                  # im/message thread router + im/before-send media guard + turn hooks
     typing.js                  # native Mattermost typing lifecycle per hosted session
-    progress.js                # temporary editable progress message with tool/text status
+    progress.js                # per-turn status reaction on the triggering post
+    fallback.js                # publish trailing assistant text when a completed turn made no outbound call
     evidence.js                # read-tool evidence collection + automatic citation footer
     kb-tools.js                # kb_search / kb_read + read_inbound_file (.dsh/im text reader)
     tools/                     # mc-business-tools plugin (t13/t14)
@@ -386,17 +392,19 @@ The suite uses `node:test` and needs no network or Mattermost instance:
   (explicit thread > matching referrer > quote), invalid/over-limit refusals, `PlatformError` classification for
   401/403/404/413/429/5xx/network, upload source and size policy, multipart API upload, internal attachment route
   authorization, WebSocket `posted` decoding, `getMessage`, identity mismatch, best-effort typing API, progress
-  message API and progressive text reveal.
+  reaction API and progressive text reveal.
 - `test/router.test.js` — deterministic thread keys, `ensure`/`deliver` arguments, ignore rules, error propagation,
   media guard (outbox allow, http link/image drop, outside file drop, symlink escape drop, data size limit, satori drop),
   `<at>`/`<emoji>` label smuggling and raw string Markdown pre-check (R1/R8), fail-closed behavior, plugin listener
   registration, default read-only tool allow list (includes `read_inbound_file`; no bash/write/edit/generic read),
-  evidence-footer integration with the media guard.
+  evidence-footer integration with the media guard and the reply-fallback wiring.
 - `test/evidence.test.js` — KB/code/deploy_1 result normalization, commit linking, dedupe/cap, turn reset, and the
   automatic footer only on text publications.
 - `test/typing.test.js` — native typing refresh/stop, thread scoping, and best-effort behavior.
 - `test/progress.test.js` — status reaction add on start / remove on end, replacement across turns, and
   best-effort behavior for missing or failing adapters.
+- `test/fallback.test.js` — trailing-text extraction, publish-on-missing-outbound, suppression after a successful
+  publication, cancelled/empty/stale turns and failed-send logging.
 - `test/kb.test.js` — marker validation, personal KB refusal, search scope/ranking, skipped index/log/governance files,
   `people/`/`drafts/` refusal, traversal/symlink/64 KiB limits, tool registration and execution, fail-closed start;
   `read_inbound_file` absolute/cwd-relative/root-relative reads, chat-directory scoping (other chat directories

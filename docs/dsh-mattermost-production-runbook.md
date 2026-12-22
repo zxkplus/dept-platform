@@ -8,7 +8,7 @@
 
 1. `t18` 的硬化修复（L1 `tools/dsh` DSH_HOME realpath 拒绝、L2 steer 歧义 fail-closed、L3 runtime lock）已合入并验证；生产保持默认 `delivery: followup`，**不要启用 steer**。
 2. `tools/setup-dsh-runtime.sh` 已按 `tools/runtime.lock.json` 安装并校验运行时；`tools/dsh --version` 为 `0.3.0-rc.4`。
-3. 当前分支测试基线通过（t18 后 Node 93/93、bridge 13/13、旧 bot 相关 Python 测试；历史 t15 验证记录见 `docs/dsh-mattermost-tools-verification.md`）。
+3. 当前分支测试基线通过（t18 后 Node 101/101、bridge 13/13、旧 bot 相关 Python 测试；历史 t15 验证记录见 `docs/dsh-mattermost-tools-verification.md`）。
 4. §6 的 shadow 验收通过；§9 的审计 sink（L6）已验证能落盘；§7 的 L4 trial 工程已记录并接受“无删除 API、不清理”。
 5. Captain/业务 Owner 批准切流窗口与回滚责任人。
 
@@ -427,7 +427,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 - [ ] `prepare-profile.sh` 成功；`--dump-config` exit 0、stderr 空，含 `im-*`、`im-connector-mattermost`、`mattermost-router`、`preset-mattermost`、`mc-business-tools`、`llm-pi-ai-qwen-token-plan-cn`、`audit-exporter`。
 - [ ] `env-check.sh --network` 全部 ok（按 provider 检查 `QWEN_TOKEN_PLAN_CN_API_KEY`）；`runtime.env` 600、目录 700、不在 repo；`SUPERAGENT_WRITE_USERS` 为最小 Mattermost user id 集合。
 - [ ] **真实 completion 冒烟**：shadow 以生产同一路由 `qwen-token-plan-cn/deepseek-v4.1-flash-1214` 在新顶层线程实际收到回复；日志无 `402`/`QUOTA`/`MISSING_CREDENTIAL`/`UNKNOWN_MODEL`；`--dump-config`/env-check 通过不能替代这一步（t25 的 DeepSeek 402 见 §3.3）。既有 session composition 创建时固定，换 provider/model 只影响新会话，因此冒烟必须使用新线程。
-- [ ] Node 93/93（含 typing/progress/evidence/typewriter 用例）、Python bridge 13/13、旧 bot 模块测试（code_access/device_access/code_runner）通过；旧 bot 文件未变。
+- [ ] Node 101/101（含 typing/progress/evidence/fallback/typewriter 用例）、Python bridge 13/13、旧 bot 模块测试（code_access/device_access/code_runner）通过；旧 bot 文件未变。
 - [ ] `audit-exporter` 可加载、审计 JSONL 600、一次拒绝/成功写审计已验证；logrotate/健康检查模板评审通过。
 - [ ] 生产 home 备份完成且校验和通过；旧 bot `.bot.env`/unit 保留可回滚。
 
@@ -470,7 +470,7 @@ deploy/dsh-mattermost/scripts/restore.sh \
 2. **t18 依赖**：切流前必须合入 L1/L2/L3 修复并重新按 lock 验证运行时；保持 `delivery: followup`（`steer` 生产禁用）。
 3. **L4**：三条 trial 工程无法通过设备 API 删除/归档，已记录并保持原状；未来清理需服务 Owner 另行变更。
 4. **L6**：审计 exporter 是模板，需在切流前按 §9 挂载并实测；当前代码仅写 logger，无独立持久 sink。
-5. **行为差异**：DSH PoC 顶层 @ 回复进线程、有提问帖上的 ⏳ 状态表情（结束移除）、最终答案逐段显示（打字机）、无断线 backfill；需 Owner/用户确认接受或在切流前迭代。
+5. **行为差异**：DSH PoC 顶层 @ 回复进线程、有提问帖上的 ⏳ 状态表情（结束移除）、最终答案逐段显示（打字机）、无断线 backfill；若模型在 `output: none` 下只输出普通文本而未调用 `im_reply`/`im_send`，router 会把最后一段 assistant 文本补发到触发线程（`replyFallback`，默认开启）。需 Owner/用户确认接受或在切流前迭代。
 6. **模型/密钥**：默认 `QWEN_TOKEN_PLAN_CN_API_KEY`、可选 `DEEPSEEK_API_KEY` 仅 env 注入；若生产要求系统凭据管理，需在切流前替换为 `systemd-creds`/DSM 方案并验证 DSH 读取路径。DeepSeek fallback 已知 402/QUOTA 风险，未确认余额前不得作为默认；生产与 shadow 必须使用同一 qwen 路由。
 7. **bot token 轮换/恢复**：旧 `.bot.env` 保留 token 供回滚，需按秘密管理；切流后按安全策略轮换并同步 Connector 记录。
 8. **运维告警**：healthcheck 仅写 journald/退出码；无外部告警接入（后续可接监控，不在本期）。
