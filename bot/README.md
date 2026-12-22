@@ -40,8 +40,10 @@ measurement machine through these read-only tools:
 - `deploy1_uptime`: uptime and load
 - `deploy1_list_models`: measurement-model summaries (id, name, revision, readiness)
 - `deploy1_list_runs`: historical runs for a model, newest first
-- `deploy1_get_run`: one historical run summary, optionally with the last
-  `tail_logs` entries, plus archived image metadata
+- `deploy1_get_run`: one historical run summary with per-frame search
+  candidates, measured values/failure reasons and failed algorithm tool
+  observations, optionally with the last `tail_logs` entries and archived
+  image metadata
 - `deploy1_get_model`: model/recipe summary with the current revision, items,
   and search-parameter JSON Pointer paths
 - `deploy1_read_model`: read one model subtree by JSON Pointer

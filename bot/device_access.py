@@ -153,6 +153,179 @@ def _validate_model_write_path(parts: list[str]) -> None:
         )
 
 
+def _measurement_summary(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key in ("outputID", "value", "unit", "jobID", "reason"):
+        if key in value:
+            result[key] = value[key]
+    return result
+
+
+def _search_candidate_summaries(candidates: Any) -> list[dict[str, Any]]:
+    summaries: list[dict[str, Any]] = []
+    if not isinstance(candidates, list):
+        return summaries
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        image = candidate.get("image") or {}
+        measurements = [
+            _measurement_summary(value)
+            for value in candidate.get("measurements") or []
+            if isinstance(value, dict)
+        ]
+        reasons = [str(value.get("reason") or "") for value in measurements if value.get("reason")]
+        valid = (
+            bool(candidate.get("qualified"))
+            and bool(measurements)
+            and all(value.get("value") is not None and not value.get("reason") for value in measurements)
+        )
+        summary: dict[str, Any] = {
+            "frame_index": image.get("searchFrameIndex") if isinstance(image, dict) else None,
+            "angle": candidate.get("angle"),
+            "score": candidate.get("score"),
+            "qualified": candidate.get("qualified"),
+            "valid": valid,
+            "job_id": candidate.get("jobID"),
+            "reason": candidate.get("reason"),
+            "measurements": measurements,
+        }
+        if reasons:
+            summary["measurement_reasons"] = reasons
+        if isinstance(image, dict) and image.get("captureID"):
+            summary["capture_id"] = image.get("captureID")
+        summaries.append(summary)
+    summaries.sort(key=lambda value: (value["frame_index"] is None, value["frame_index"] or 0))
+    return summaries
+
+
+def _search_algorithm_failures(logs: Any) -> dict[str, list[dict[str, Any]]]:
+    failures: dict[str, dict[str, dict[str, Any]]] = {}
+    if not isinstance(logs, list):
+        return {}
+    for log in logs:
+        if not isinstance(log, dict) or log.get("step") != "algorithm_call":
+            continue
+        detail = log.get("detail") or {}
+        if not isinstance(detail, dict):
+            continue
+        image = detail.get("Image") or {}
+        if not isinstance(image, dict):
+            continue
+        item_id = image.get("itemID")
+        frame_index = image.get("searchFrameIndex")
+        job = detail.get("Job") or {}
+        if not item_id or frame_index is None or not isinstance(job, dict):
+            continue
+        observations = job.get("observations") or []
+        tool_names: dict[str, str] = {}
+        algorithm = detail.get("Algorithm") or {}
+        tools = ((algorithm.get("edit") or {}).get("tools") or []) if isinstance(algorithm, dict) else []
+        for tool in tools:
+            if isinstance(tool, dict) and tool.get("id"):
+                tool_names[str(tool["id"])] = str(tool.get("name") or "")
+        failed_observations: list[dict[str, Any]] = []
+        for observation in observations:
+            if not isinstance(observation, dict):
+                continue
+            reason = observation.get("reason") or observation.get("error")
+            if not reason and observation.get("state") in ("succeeded", "completed"):
+                continue
+            failed_observations.append(
+                {
+                    "kind": observation.get("kind"),
+                    "tool_id": observation.get("toolID"),
+                    "tool_name": tool_names.get(str(observation.get("toolID") or ""), ""),
+                    "state": observation.get("state"),
+                    "reason": observation.get("reason"),
+                    "error": observation.get("error"),
+                }
+            )
+        if not failed_observations and job.get("status") in ("completed", "succeeded", "success"):
+            continue
+        key = f"{frame_index}:{job.get('id') or ''}"
+        item_failures = failures.setdefault(str(item_id), {})
+        existing = item_failures.setdefault(
+            key,
+            {
+                "frame_index": frame_index,
+                "job_id": job.get("id"),
+                "job_status": job.get("status"),
+                "failed_observations": [],
+            },
+        )
+        if not existing.get("job_status"):
+            existing["job_status"] = job.get("status")
+        existing["failed_observations"].extend(failed_observations)
+    result: dict[str, list[dict[str, Any]]] = {}
+    for item_id, entries in failures.items():
+        ordered = sorted(
+            entries.values(),
+            key=lambda value: (value.get("frame_index") is None, value.get("frame_index") or 0),
+        )
+        result[item_id] = ordered
+    return result
+
+
+def search_item_summaries(data: dict[str, Any], searches: dict[str, Any], logs: Any) -> list[dict[str, Any]]:
+    item_meta: dict[str, dict[str, Any]] = {}
+    input_value = data.get("input") or {}
+    if isinstance(input_value, dict):
+        for item in input_value.get("items") or []:
+            if isinstance(item, dict) and item.get("id"):
+                item_meta[str(item["id"])] = item
+    failures = _search_algorithm_failures(logs)
+    summaries: list[dict[str, Any]] = []
+    for item_id, value in searches.items():
+        if not isinstance(value, dict):
+            continue
+        meta = item_meta.get(item_id) or {}
+        candidates = _search_candidate_summaries(value.get("candidates"))
+        extrema: list[dict[str, Any]] = []
+        for aggregate in value.get("extrema") or []:
+            if not isinstance(aggregate, dict):
+                continue
+            ext: dict[str, Any] = {
+                "output_id": aggregate.get("outputID"),
+                "valid_frames": aggregate.get("validFrames"),
+                "complete": aggregate.get("complete"),
+            }
+            for end in ("minimum", "maximum"):
+                endpoint = aggregate.get(end)
+                if not isinstance(endpoint, dict):
+                    continue
+                image = endpoint.get("image") or {}
+                ext[end] = {
+                    "value": endpoint.get("value"),
+                    "unit": endpoint.get("unit"),
+                    "job_id": endpoint.get("jobID"),
+                    "frame_index": image.get("searchFrameIndex") if isinstance(image, dict) else None,
+                }
+            extrema.append(ext)
+        summary: dict[str, Any] = {
+            "item_id": item_id,
+            "item_name": meta.get("name"),
+            "measurement_name": meta.get("measurementName"),
+            "selectedCaptureID": value.get("selectedCaptureID"),
+            "candidate_count": len(value.get("candidates") or []),
+            "total": value.get("total"),
+            "received": value.get("received"),
+            "detected": value.get("detected"),
+            "saved": value.get("saved"),
+            "scored": value.get("scored"),
+            "extrema_error": value.get("extremaError"),
+            "extrema": extrema,
+            "candidates": candidates,
+        }
+        item_failures = failures.get(item_id) or []
+        if item_failures:
+            summary["algorithm_failures"] = item_failures
+        summaries.append(summary)
+    return summaries
+
+
 class DeviceAccessError(Exception):
     """A read-only deploy_1 lookup failed or was invalid."""
 
@@ -563,16 +736,8 @@ class DeviceAccess:
             summary["images"] = images
         manual = data.get("manual") or {}
         searches = manual.get("searches") if isinstance(manual, dict) else None
-        if isinstance(searches, dict):
-            summary["search_items"] = [
-                {
-                    "item_id": item_id,
-                    "selectedCaptureID": value.get("selectedCaptureID"),
-                    "candidate_count": len(value.get("candidates") or []),
-                }
-                for item_id, value in searches.items()
-                if isinstance(value, dict)
-            ]
+        if isinstance(searches, dict) and searches:
+            summary["search_items"] = search_item_summaries(data, searches, logs)
         return summary
 
     def get_gantt_data(self, run_id: Any) -> dict:

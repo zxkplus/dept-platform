@@ -191,7 +191,7 @@ export function registerDeviceTools(ctx, { bridge, tracker, writeUsers, timeouts
 
   registerRead({
     name: 'deploy1_get_run',
-    description: '只读：按 run_id 读取 deploy_1 的一次历史检测运行摘要（状态、步骤、起止时间、错误、结果/日志数）；可附最后若干条日志。',
+    description: '只读：按 run_id 读取 deploy_1 的一次历史检测运行摘要（状态、步骤、起止时间、错误、结果/日志数）；search_items 含逐帧搜索候选的帧号、角度、匹配分、qualified、逐帧测量值与失败原因，以及失败算法节点的工具名和原因；可附最后若干条日志。遇到“N / M 帧有效”时先看这些逐帧字段，不要从数量猜是哪一帧。',
     parameters: {
       run_id: { type: 'string', required: true, description: 'Run id.' },
       tail_logs: { type: 'integer', description: 'Number of trailing log lines (0-50, default 0).' },

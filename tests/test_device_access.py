@@ -43,6 +43,145 @@ def sample_model() -> dict:
     }
 
 
+def sample_run_with_search_frames() -> dict:
+    return {
+        "id": "run-1",
+        "status": "failed",
+        "step": "测量异常结束",
+        "error": "锁口高度（1）：测量异常，封锁环高度（1） 4 / 5 帧有效",
+        "input": {
+            "items": [
+                {
+                    "id": "search-1",
+                    "name": "锁口高度（1）",
+                    "measurementName": "封锁环高度（1）",
+                    "kind": "search",
+                }
+            ]
+        },
+        "manual": {
+            "searches": {
+                "search-1": {
+                    "total": 5,
+                    "received": 5,
+                    "detected": 5,
+                    "saved": 5,
+                    "scored": 5,
+                    "extremaError": "封锁环高度（1） 4 / 5 帧有效",
+                    "extrema": [
+                        {
+                            "outputID": "",
+                            "validFrames": 4,
+                            "complete": False,
+                            "minimum": {
+                                "value": 5.83,
+                                "unit": "mm",
+                                "jobID": "job-2",
+                                "image": {"searchFrameIndex": 2},
+                            },
+                            "maximum": {
+                                "value": 5.94,
+                                "unit": "mm",
+                                "jobID": "job-5",
+                                "image": {"searchFrameIndex": 5},
+                            },
+                        }
+                    ],
+                    "candidates": [
+                        {
+                            "jobID": "job-1",
+                            "angle": 179.9,
+                            "score": 0.9952,
+                            "qualified": True,
+                            "image": {"searchFrameIndex": 1, "captureID": "cap-1"},
+                            "measurements": [{"value": 5.93, "unit": "mm", "jobID": "job-1"}],
+                        },
+                        {
+                            "jobID": "job-3",
+                            "angle": 0.08,
+                            "score": 0.9962,
+                            "qualified": True,
+                            "image": {"searchFrameIndex": 3, "captureID": "cap-3"},
+                            "measurements": [
+                                {
+                                    "unit": "px",
+                                    "jobID": "job-3",
+                                    "reason": "线段距离 1：算法输入无效，请检查图像和工具配置",
+                                }
+                            ],
+                        },
+                        {
+                            "jobID": "job-5",
+                            "angle": -179.99,
+                            "score": 0.9954,
+                            "qualified": True,
+                            "image": {"searchFrameIndex": 5, "captureID": "cap-5"},
+                            "measurements": [{"value": 5.94, "unit": "mm", "jobID": "job-5"}],
+                        },
+                    ],
+                }
+            }
+        },
+        "logs": [
+            {
+                "step": "algorithm_call",
+                "detail": {
+                    "Image": {"itemID": "search-1", "searchFrameIndex": 3},
+                    "Job": {
+                        "id": "job-3",
+                        "status": "partial_failure",
+                        "observations": [
+                            {
+                                "kind": "fit_line",
+                                "toolID": "tool-line",
+                                "state": "succeeded",
+                                "reason": "insufficient_samples",
+                            },
+                            {
+                                "kind": "two_lines_distance",
+                                "toolID": "tool-distance",
+                                "state": "succeeded",
+                                "reason": "invalid_input",
+                            },
+                        ],
+                    },
+                    "Algorithm": {
+                        "edit": {
+                            "tools": [
+                                {"id": "tool-line", "name": "拟合直线 1"},
+                                {"id": "tool-distance", "name": "线段距离 1"},
+                            ]
+                        }
+                    },
+                },
+            },
+            {
+                "step": "algorithm_call",
+                "detail": {
+                    "Image": {"itemID": "search-1", "searchFrameIndex": 5},
+                    "Job": {
+                        "id": "job-5",
+                        "status": "completed",
+                        "observations": [
+                            {
+                                "kind": "fit_line",
+                                "toolID": "tool-line",
+                                "state": "succeeded",
+                                "reason": "",
+                            }
+                        ],
+                    },
+                    "Algorithm": {
+                        "edit": {"tools": [{"id": "tool-line", "name": "拟合直线 1"}]}
+                    },
+                },
+            },
+        ],
+        "results": [],
+        "images": [],
+    }
+
+
 class DeviceAccessModelTests(unittest.TestCase):
     def setUp(self):
         self.device = DeviceAccess(
@@ -58,6 +197,43 @@ class DeviceAccessModelTests(unittest.TestCase):
         self.assertEqual(summary["items"][0]["index"], 0)
         paths = [item["path"] for item in summary["search_parameters"]]
         self.assertIn("/items/0/algorithm/edit/localization/search", paths)
+
+    def test_get_run_exposes_per_frame_search_measurements_and_failed_nodes(self):
+        with patch.object(self.device, "_http_get", return_value=sample_run_with_search_frames()):
+            summary = self.device.get_run("run-1")
+
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(
+            summary["error"], "锁口高度（1）：测量异常，封锁环高度（1） 4 / 5 帧有效"
+        )
+        item = summary["search_items"][0]
+        self.assertEqual(item["item_name"], "锁口高度（1）")
+        self.assertEqual(item["measurement_name"], "封锁环高度（1）")
+        self.assertEqual(item["total"], 5)
+        self.assertEqual(item["extrema_error"], "封锁环高度（1） 4 / 5 帧有效")
+        self.assertEqual(item["extrema"][0]["valid_frames"], 4)
+        self.assertFalse(item["extrema"][0]["complete"])
+
+        frames = {candidate["frame_index"]: candidate for candidate in item["candidates"]}
+        self.assertTrue(frames[1]["valid"])
+        self.assertFalse(frames[3]["valid"])
+        self.assertTrue(frames[5]["valid"])
+        self.assertEqual(
+            frames[3]["measurement_reasons"],
+            ["线段距离 1：算法输入无效，请检查图像和工具配置"],
+        )
+
+        failures = item["algorithm_failures"]
+        self.assertEqual([failure["frame_index"] for failure in failures], [3])
+        self.assertEqual(failures[0]["job_id"], "job-3")
+        self.assertEqual(failures[0]["job_status"], "partial_failure")
+        self.assertEqual(
+            [
+                (observation["tool_name"], observation["reason"])
+                for observation in failures[0]["failed_observations"]
+            ],
+            [("拟合直线 1", "insufficient_samples"), ("线段距离 1", "invalid_input")],
+        )
 
     def test_update_model_dry_run_returns_diff_without_writing(self):
         model = sample_model()

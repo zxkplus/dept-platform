@@ -249,7 +249,9 @@ rather than removing the tool (so `restrict.allow` never references an unknown t
   `deploy1_get_gantt_data`, `deploy1_get_model`, `deploy1_read_model` reuse `bot/device_access.py` (fixed SSH commands,
   HTTP timeout 20/30 s,
   model/run id and argument validation, JSON Pointer reads). No actor is required for reads; `DEPLOY1_HOST` unset
-  returns `unavailable`.
+  returns `unavailable`. `deploy1_get_run` also exposes per-frame search candidates (score/qualified, measured
+  value/reason) and failed algorithm tool observations, so an "N / M frames valid" failure can be attributed to a
+  specific frame and tool instead of inferred from the count.
   `deploy1_get_gantt_data` returns compact per-call timing rows (`label/kind`, `ss/se/cl/tm/sv`, submit/compute/archive
   milliseconds) from `DeviceAccess.get_gantt_data`; it is for the fixed software→algorithm Gantt and avoids sending
   the full 600-line-plus run log through the model.
