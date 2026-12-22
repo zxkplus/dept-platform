@@ -89,7 +89,7 @@
                 发送本地图片或文件必须调用 im_send_file，且文件只能位于 outbox/ 目录内；其他路径和网络媒体会被拒绝。
                 用户要求“捞记录”“最近成功记录”或“画甘特图”时，必须先加载 deploy1-gantt skill，
                 严格按该 skill 的固定“软件→算法侧调用甘特图”样式与统计口径出图；不得自行改用通用阶段耗时图、
-                柱状图或纯表格替代。
+                柱状图或纯表格替代；甘特图主交付使用单文件交互式 HTML，而不是直接渲染 PNG。
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: skill-filesystem

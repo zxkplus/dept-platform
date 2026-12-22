@@ -87,7 +87,7 @@ dsh-mattermost/
       identity.js              # per-turn trigger user tracker (im-trigger header + inbox claimed)
       bridge-client.js         # spawns bot/dsh_tool_bridge.py, env allow-list, timeout/abort/output caps
       code-tools.js            # search_code / read_code / list_code_files / repo_info
-      python-tool.js           # execute_python -> outbox/artifacts/<uuid>/ images
+      python-tool.js           # execute_python -> outbox/artifacts/<uuid>/ images or single-file HTML
       attachment-tools.js      # read_attachment -> PDF/PPTX/DOCX/XLSX/text via chat_files
       device-tools.js          # deploy1_* read tools + update/trial write tools with actor checks
       common.js                # result schema/render + exact hosted-session lookup
@@ -222,10 +222,10 @@ rather than removing the tool (so `restrict.allow` never references an unknown t
   fixed git arguments, `DEPT_CODE_DIR` mirror allow-list, sensitive-file rejection, `repo/path:line` output. No generic
   fs/shell access; `read_code` returns the HEAD commit and bounded line range.
 - **Python sandbox** — `execute_python` reuses `bot/code_runner.py` (Docker: no network, read-only root, 512 MB/1 CPU/128
-  PIDs, 1–30 s). The bridge sets `code_artifacts`, copies validated images into
-  `<session cwd>/outbox/artifacts/<uuid>/`, cleans the temporary workdir, and the Node wrapper returns paths such as
-  `outbox/artifacts/<uuid>/chart.png` for `im_send_file`. Generated images are validated for realpath containment,
-  image extension/MIME and ≤ 20 MiB.
+  PIDs, 1–30 s). The bridge sets `code_artifacts`/`code_html_artifacts`, copies validated images and single-file HTML
+  into `<session cwd>/outbox/artifacts/<uuid>/`, cleans the temporary workdir, and the Node wrapper returns paths such
+  as `outbox/artifacts/<uuid>/chart.png` (`images[]`) or `.../chart.html` (`html[]`) for `im_send_file`. Generated
+  images are validated for realpath containment, extension/MIME and ≤ 20 MiB; HTML ≤ 5 MiB, max 2 files.
 - **Attachments** — `read_attachment` reuses `bot/chat_files.extract_text` for PDF/PPTX/DOCX/XLSX/plain text (≤ 50 MiB,
   text ≤ 12000 chars). It reuses `read_inbound_file`'s chat-directory/path boundary and rejects images (use
   `im_read_image`).
@@ -500,7 +500,7 @@ Run in `/tmp/dsh-mm-engineer/home` (isolated `DSH030_HOME`; production `~/.dsh` 
     Audit currently goes to the DSH logger (tool/user/model/dry_run/code/backup only, no change values/tokens); there is
     no separate persistent audit file yet — production should ship logs or add an audit sink. Real write/trial E2E is
     t15 (only dry_run/trial are allowed for review; do not save production models).
-15. **Artifact retention**: `execute_python` leaves generated images under `outbox/artifacts/<uuid>/` so the model can
+15. **Artifact retention**: `execute_python` leaves generated images and single-file HTML under `outbox/artifacts/<uuid>/` so the model can
     pass them to `im_send_file` (empty/failed artifact directories are removed). There is no automatic pruning yet;
     operators should clean old `outbox/artifacts/*` directories periodically. `outbox/` remains the only local media
     source accepted by the router guard and adapter upload check.

@@ -28,9 +28,15 @@ IMAGE_MIME_BY_SUFFIX = {
     ".webp": "image/webp",
     ".gif": "image/gif",
 }
+HTML_MIME_BY_SUFFIX = {
+    ".html": "text/html",
+    ".htm": "text/html",
+}
 MAX_CODE_CHARS = 20000
 MAX_IMAGE_COUNT = 6
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_HTML_COUNT = 2
+MAX_HTML_BYTES = 5 * 1024 * 1024
 MAX_OUTPUT_CHARS = 12000
 
 
@@ -48,12 +54,23 @@ class GeneratedImage:
     workdir: Path
 
 
+@dataclass
+class GeneratedHtml:
+    path: Path
+    name: str
+    mime_type: str
+    workdir: Path
+
+
 code_artifacts: contextvars.ContextVar[list[GeneratedImage] | None] = (
     contextvars.ContextVar("superagent_code_artifacts", default=None)
 )
+code_html_artifacts: contextvars.ContextVar[list[GeneratedHtml] | None] = (
+    contextvars.ContextVar("superagent_code_html_artifacts", default=None)
+)
 
 
-def cleanup_artifacts(images: list[GeneratedImage]) -> None:
+def cleanup_artifacts(images: list[GeneratedImage | GeneratedHtml]) -> None:
     for workdir in {image.workdir for image in images}:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -171,12 +188,21 @@ class PythonSandbox:
                 raise CodeRunnerError(f"cannot start sandbox: {exc}") from exc
 
             images = self._collect_images(workdir)
+            html_collector = code_html_artifacts.get()
+            html = self._collect_html(workdir) if html_collector is not None else []
             collector = code_artifacts.get()
-            if collector is not None and images:
+            keep_images = collector is not None and bool(images)
+            keep_html = html_collector is not None and bool(html)
+            if keep_images:
                 collector.extend(images)
+            if keep_html:
+                html_collector.extend(html)
+            if keep_images or keep_html:
+                pass
             else:
                 shutil.rmtree(workdir, ignore_errors=True)
                 images = []
+                html = []
 
             return {
                 "ok": result.returncode == 0,
@@ -191,6 +217,13 @@ class PythonSandbox:
                         "height": image.height,
                     }
                     for image in images
+                ],
+                "html": [
+                    {
+                        "name": artifact.name,
+                        "mime_type": artifact.mime_type,
+                    }
+                    for artifact in html
                 ],
             }
         finally:
@@ -227,6 +260,32 @@ class PythonSandbox:
             if len(images) >= MAX_IMAGE_COUNT:
                 break
         return images
+
+    @staticmethod
+    def _collect_html(workdir: Path) -> list[GeneratedHtml]:
+        artifacts: list[GeneratedHtml] = []
+        for path in sorted(workdir.rglob("*")):
+            if not path.is_file() or path.name == "main.py":
+                continue
+            mime_type = HTML_MIME_BY_SUFFIX.get(path.suffix.lower())
+            if not mime_type:
+                continue
+            try:
+                if path.stat().st_size > MAX_HTML_BYTES:
+                    continue
+            except OSError:
+                continue
+            artifacts.append(
+                GeneratedHtml(
+                    path=path,
+                    name=path.name,
+                    mime_type=mime_type,
+                    workdir=workdir,
+                )
+            )
+            if len(artifacts) >= MAX_HTML_COUNT:
+                break
+        return artifacts
 
 
 def code_runner_from_env() -> PythonSandbox | None:

@@ -294,7 +294,9 @@ def _python_handler(args: dict[str, Any], limits: dict[str, Any]) -> dict[str, A
         raise BridgeError("unavailable", "python sandbox is not configured or unavailable")
 
     token = code_runner.code_artifacts.set([])
+    html_token = code_runner.code_html_artifacts.set([])
     images: list[Any] = []
+    html: list[Any] = []
     result: dict[str, Any] | None = None
     try:
         try:
@@ -302,7 +304,9 @@ def _python_handler(args: dict[str, Any], limits: dict[str, Any]) -> dict[str, A
         except code_runner.CodeRunnerError as exc:
             raise _runner_error(exc) from exc
         images = list(code_runner.code_artifacts.get() or [])
+        html = list(code_runner.code_html_artifacts.get() or [])
         out_images: list[dict[str, Any]] = []
+        out_html: list[dict[str, Any]] = []
         used_names: set[str] = set()
         try:
             for image in images[: code_runner.MAX_IMAGE_COUNT]:
@@ -339,17 +343,49 @@ def _python_handler(args: dict[str, Any], limits: dict[str, Any]) -> dict[str, A
                         "path": name,
                     }
                 )
+            for artifact in html[: code_runner.MAX_HTML_COUNT]:
+                source = Path(artifact.path)
+                try:
+                    info = source.stat()
+                except OSError:
+                    continue
+                if not source.is_file() or info.st_size > code_runner.MAX_HTML_BYTES:
+                    continue
+                original = Path(artifact.name).name
+                name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in original)[:MAX_NAME_CHARS]
+                if not name or name in {".", ".."}:
+                    name = source.name
+                if name in used_names:
+                    stem = Path(name).stem
+                    suffix = Path(name).suffix
+                    index = 2
+                    while f"{stem}-{index}{suffix}" in used_names:
+                        index += 1
+                    name = f"{stem}-{index}{suffix}"
+                target = artifact_dir / name
+                if target.exists() or target.is_symlink():
+                    raise BridgeError("backend", f"artifact name already exists in artifact_dir: {name}")
+                shutil.copyfile(source, target)
+                os.chmod(target, 0o600)
+                used_names.add(name)
+                out_html.append({
+                    "name": name,
+                    "mime_type": artifact.mime_type,
+                    "path": name,
+                })
         finally:
-            code_runner.cleanup_artifacts(images)
+            code_runner.cleanup_artifacts(images + html)
         return {
             "ok": bool(result.get("ok", False)),
             "exit_code": result.get("exit_code"),
             "stdout": result.get("stdout", ""),
             "stderr": result.get("stderr", ""),
             "images": out_images,
+            "html": out_html,
         }
     finally:
         code_runner.code_artifacts.reset(token)
+        code_runner.code_html_artifacts.reset(html_token)
 
 
 def _chat_handler(args: dict[str, Any], limits: dict[str, Any]) -> dict[str, Any]:

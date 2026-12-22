@@ -145,6 +145,17 @@ test('execute_python places validated images under outbox/artifacts and cleans u
     if (args.code.includes('no-image')) {
       return { ok: true, result: { ok: true, exit_code: 0, stdout: '42', stderr: '', images: [] } }
     }
+    if (args.code.includes('html-only')) {
+      fs.writeFileSync(path.join(args.artifact_dir, 'chart.html'), '<html>chart</html>')
+      return {
+        ok: true,
+        result: {
+          ok: true, exit_code: 0, stdout: 'ok', stderr: '',
+          images: [],
+          html: [{ name: 'chart.html', mime_type: 'text/html', path: 'chart.html' }],
+        },
+      }
+    }
     fs.writeFileSync(path.join(args.artifact_dir, 'chart.png'), Buffer.from('png-bytes'))
     return {
       ok: true,
@@ -172,6 +183,13 @@ test('execute_python places validated images under outbox/artifacts and cleans u
   const noImage = await tool.execute({ code: 'print("no-image")' }, exec())
   assert.deepEqual(noImage.images, [])
   assert.equal(fs.existsSync(captured.at(-1).artifact_dir), false)
+
+  const htmlOnly = await tool.execute({ code: 'print("html-only")' }, exec())
+  assert.equal(htmlOnly.ok, true)
+  assert.deepEqual(htmlOnly.images, [])
+  assert.equal(htmlOnly.html.length, 1)
+  assert.match(htmlOnly.html[0].path, /^outbox\/artifacts\/[0-9a-f-]+\/chart\.html$/)
+  assert.equal(fs.readFileSync(path.join(dir, htmlOnly.html[0].path), 'utf8'), '<html>chart</html>')
 
   const bad = await tool.execute({ code: 'bad-mime' }, exec())
   assert.equal(bad.error.code, 'invalid')

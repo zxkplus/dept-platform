@@ -84,6 +84,30 @@ class CodeRunnerTests(unittest.TestCase):
         finally:
             code_runner.code_artifacts.reset(token)
 
+    def test_run_collects_generated_html(self) -> None:
+        def fake_run(command, **kwargs):
+            workdir = Path(command[command.index("-v") + 1].split(":/work", 1)[0])
+            (workdir / "gantt.html").write_text("<html>ok</html>", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, "saved", "")
+
+        token = code_runner.code_html_artifacts.set([])
+        try:
+            with patch.object(
+                code_runner.shutil, "which", return_value="/usr/bin/docker"
+            ), patch.object(code_runner.subprocess, "run", side_effect=fake_run):
+                result = code_runner.PythonSandbox().run("print('html')", timeout=5)
+            self.assertEqual(
+                result["html"],
+                [{"name": "gantt.html", "mime_type": "text/html"}],
+            )
+            artifacts = code_runner.code_html_artifacts.get() or []
+            self.assertEqual(len(artifacts), 1)
+            workdir = artifacts[0].workdir
+            code_runner.cleanup_artifacts(artifacts)
+            self.assertFalse(workdir.exists())
+        finally:
+            code_runner.code_html_artifacts.reset(token)
+
     def test_invalid_image_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             workdir = Path(tmpdir)

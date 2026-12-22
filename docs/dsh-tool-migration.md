@@ -124,7 +124,7 @@ bot/dsh_tool_bridge.py (allowlisted op dispatch)
 
 | 工具名 | 输入 | 输出（成功） |
 |---|---|---|
-| `execute_python` | `code` string（≤20000 字符，非空）；`timeout?` 1–30 秒 | `{ ok, exit_code, stdout, stderr, images:[{ name, mime_type, width, height, path }] }`，其中 `path` 形如 `outbox/artifacts/<uuid>/chart.png`，可供 `im_send_file` 直接引用 |
+| `execute_python` | `code` string（≤20000 字符，非空）；`timeout?` 1–30 秒 | `{ ok, exit_code, stdout, stderr, images:[{ name, mime_type, width, height, path }], html:[{ name, mime_type, path }] }`；图片 `path` 形如 `outbox/artifacts/<uuid>/chart.png`，单文件 HTML `html[].path` 形如 `.../chart.html`，均可供 `im_send_file` 引用；HTML ≤5 MiB、最多 2 个 |
 
 - 每次调用由 bridge 设置 `code_runner.code_artifacts` 收集最多 6 张图（Pillow 验证、≤20 MiB/张），把文件复制到 Node 预创建的 `<session cwd>/outbox/artifacts/<uuid>/`（目录 0700），返回相对路径；清理临时 workdir。
 - Node 校验：artifact 目录 realpath 必须位于该 session 的 `outbox/` 下；图片扩展名/MIME 白名单（png/jpg/jpeg/webp/gif）；路径不含 `..`。
