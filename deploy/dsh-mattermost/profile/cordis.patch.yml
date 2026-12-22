@@ -15,6 +15,10 @@
 # declared explicitly with the capacities/input modalities of its 4.1-flash sibling.
 # A known-bad DeepSeek fallback (402/QUOTA) remains available via env only; see
 # runtime.env.example and the runbook §3/§6.3.
+# 2026-12-22: 生产默认路由切到公司内网 Qwen4-35B（company-qwen4-35b / qwen，
+# baseURL http://172.20.60.18:12345/v1，无鉴权，key 用占位值）；
+# qwen-token-plan-cn 行保留作回退，runtime.env 的 DSH_MATTERMOST_PROVIDER/MODEL
+# 决定实际路由。
 #
 # Rows are inserted in profile order; the audit exporter only filters
 # `[business-tools] deploy_1 write ...` records (L6).
@@ -33,6 +37,27 @@
             contextWindow: 1000000
             maxTokens: 384000
             input: [text, image]
+    - id: llm-pi-ai-company-qwen4-35b
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: company-qwen4-35b
+        displayName: 内网 Qwen4-35B
+        api: openai-completions
+        baseURL: http://172.20.60.18:12345/v1
+        apiKeyEnv: COMPANY_QWEN_API_KEY
+        compat:
+          thinkingFormat: qwen
+          supportsReasoningEffort: true
+        models:
+          - id: qwen
+            name: qwen
+            contextWindow: 1048576
+            maxTokens: 32768
+            input: [text, image]
+            reasoningEfforts:
+              low: low
+              high: high
+              xhigh: xhigh
     - id: audit-exporter
       name: /home/industai/workspace/dept-platform/deploy/dsh-mattermost/audit/audit-exporter.mjs
       config:

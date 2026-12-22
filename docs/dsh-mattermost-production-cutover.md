@@ -104,3 +104,17 @@
 - 下一次真实 deploy_1 写/试算后确认 `audit.jsonl` 600 且出现审计行（L6）。
 - 观察期结束前不要清理旧 `.bot.env` / `.llm.env` / `dept-superagent.service`；它们用于回滚。
 - 既有 DSH 线程的 session composition 创建时固定；后续换 provider 只影响新线程。
+
+## 8. 增补：2026-12-22 模型路由切换
+
+- 生产 super-agent 默认路由切到公司内网 `company-qwen4-35b / qwen`
+  （`http://172.20.60.18:12345/v1`）；`qwen-token-plan-cn / deepseek-v4.1-flash-1214`
+  保留为回退。改动点：生产 home patch 增加 provider 行、`runtime.env` 的
+  `DSH_MATTERMOST_PROVIDER/MODEL` 与 `COMPANY_QWEN_API_KEY`（占位值）。
+- headless profile（知识库治理 `kb-governance.sh`、每日整理 `dept-kb-daily.sh`）
+  默认模型同步切到 `company-qwen4-35b / qwen`。
+- 验证：headless 冒烟回复成功且 session 日志为 `company-qwen4-35b/qwen`；
+  生产新顶层线程冒烟回复 `ROUTE_OK` 且 session 日志为 `company-qwen4-35b/qwen`；
+  服务 active、healthcheck ok。
+- 回滚：恢复 `cordis.patch.yml.bak-20261222-qwen4-35b` 与 `runtime.env.bak-20261222-qwen4-35b`
+  后重启服务；既有线程不受影响（composition 创建时固定）。

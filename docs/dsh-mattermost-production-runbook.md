@@ -132,6 +132,12 @@ deploy/dsh-mattermost/scripts/env-check.sh --network
 
 ### 3.3 模型路由、真实 completion 冒烟与 402/QUOTA（F1）
 
+> **2026-12-22 路由变更**：生产与 shadow 的默认路由已切到公司内网
+> `company-qwen4-35b / qwen`（`http://172.20.60.18:12345/v1`，无鉴权，key 用占位值
+> `qwen-local-noauth`）；`qwen-token-plan-cn / deepseek-v4.1-flash-1214` 行保留作回退。
+> 本节其余内容描述回退路由；同路由验收、冒烟与回滚规则不变。headless profile
+> （知识库治理与每日整理）同步切到内网路由。
+
 **生产路由（shadow 必须相同）**：
 
 - 非秘密来源为旧 bot 的 `.llm.env`：base URL `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`，model `deepseek-v4.1-flash-1214`；key 只放 env，env 名为 `QWEN_TOKEN_PLAN_CN_API_KEY`（key 值绝不写入仓库）。
